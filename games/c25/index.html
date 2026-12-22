@@ -1,0 +1,4582 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>寝たふり猫の爪切り</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #222830;
+    touch-action: none;
+    overscroll-behavior: none;
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  canvas {
+    display: block;
+    touch-action: none;
+    box-shadow: 0 12px 48px rgba(0, 0, 0, 0.38);
+  }
+</style>
+</head>
+<body>
+<canvas id="stage" aria-label="寝たふり猫の爪切り。肉球を押して爪を出し、ハサミの刃先を合わせます。片目を開けたらあごをなで、両目で見られたら左の毛布にハサミを隠してからなでます。"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const W = 1366;
+  const H = 1024;
+  const canvas = document.getElementById('stage');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return function() {
+      a |= 0;
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const rng = mulberry32(20261223);
+  const rand = (min, max) => min + (max - min) * rng();
+
+  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const damp = (a, b, lambda, dt) => lerp(a, b, 1 - Math.exp(-lambda * dt));
+
+  let dpr = 1;
+  function resize() {
+    dpr = Math.min(2, window.devicePixelRatio || 1);
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const scale = Math.min(vw / W, vh / H);
+    canvas.style.width = Math.round(W * scale) + 'px';
+    canvas.style.height = Math.round(H * scale) + 'px';
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('contextmenu', e => e.preventDefault());
+  document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+  resize();
+
+  // ---------------- Web Audio Procedural Sound Engine ----------------
+  const AudioSys = {
+    ctx: null,
+    master: null,
+    noiseBuf: null,
+    purrGain: null,
+    purrLfoGain: null,
+    unlocked: false,
+
+    init() {
+      if (this.ctx) {
+        if (this.ctx.state === 'suspended') this.ctx.resume();
+        return;
+      }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ac = new AC();
+      this.ctx = ac;
+
+      const master = ac.createGain();
+      master.gain.value = 0.72;
+      master.connect(ac.destination);
+      this.master = master;
+
+      const len = ac.sampleRate * 2;
+      const buf = ac.createBuffer(1, len, ac.sampleRate);
+      const data = buf.getChannelData(0);
+      let b0 = 0, b1 = 0, b2 = 0;
+      for (let i = 0; i < len; i++) {
+        const w = Math.random() * 2 - 1;
+        b0 = 0.997 * b0 + w * 0.029;
+        b1 = 0.985 * b1 + w * 0.032;
+        b2 = 0.950 * b2 + w * 0.048;
+        data[i] = clamp((b0 + b1 + b2 + w * 0.018) * 3.2, -1, 1);
+      }
+      this.noiseBuf = buf;
+
+      // Continuous warm purr synthesizer (~24Hz cycle modulation)
+      const purrOut = ac.createGain();
+      purrOut.gain.value = 0.0;
+      const lp = ac.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 195;
+      lp.Q.value = 1.4;
+
+      const osc1 = ac.createOscillator();
+      osc1.type = 'sawtooth';
+      osc1.frequency.value = 48;
+      const osc2 = ac.createOscillator();
+      osc2.type = 'triangle';
+      osc2.frequency.value = 96;
+      const g2 = ac.createGain();
+      g2.gain.value = 0.45;
+
+      const modNode = ac.createGain();
+      modNode.gain.value = 0.5;
+      const lfo = ac.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.value = 23.8;
+      const lfoDepth = ac.createGain();
+      lfoDepth.gain.value = 0.48;
+
+      osc1.connect(modNode);
+      osc2.connect(g2);
+      g2.connect(modNode);
+      lfo.connect(lfoDepth);
+      lfoDepth.connect(modNode.gain);
+      modNode.connect(lp);
+      lp.connect(purrOut);
+      purrOut.connect(master);
+
+      osc1.start();
+      osc2.start();
+      lfo.start();
+      this.purrGain = purrOut;
+      this.purrOsc1 = osc1;
+      this.purrLfo = lfo;
+      this.unlocked = true;
+    },
+
+    setPurr(level, breathWave) {
+      if (!this.ctx || !this.purrGain) return;
+      const t = this.ctx.currentTime;
+      const target = clamp(level, 0, 1) * 0.24 * (0.78 + 0.22 * breathWave);
+      this.purrGain.gain.setTargetAtTime(target, t, 0.08);
+      if (this.purrOsc1) {
+        this.purrOsc1.frequency.setTargetAtTime(46 + breathWave * 5 + level * 4, t, 0.1);
+      }
+    },
+
+    playPadSquish(isPalm) {
+      if (!this.ctx) return;
+      const ac = this.ctx;
+      const t = ac.currentTime;
+      const osc = ac.createOscillator();
+      const g = ac.createGain();
+      osc.type = 'sine';
+      const base = isPalm ? 145 : 185 + Math.random() * 25;
+      osc.frequency.setValueAtTime(base * 1.15, t);
+      osc.frequency.exponentialRampToValueAtTime(base * 0.78, t + 0.065);
+      osc.frequency.exponentialRampToValueAtTime(base * 1.32, t + 0.17);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(isPalm ? 0.22 : 0.17, t + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.19);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(t);
+      osc.stop(t + 0.21);
+    },
+
+    playClawExtend() {
+      if (!this.ctx) return;
+      const ac = this.ctx;
+      const t = ac.currentTime;
+      const osc = ac.createOscillator();
+      const g = ac.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(280, t + 0.02);
+      osc.frequency.exponentialRampToValueAtTime(470, t + 0.18);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.085, t + 0.06);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.21);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(t);
+      osc.stop(t + 0.23);
+    },
+
+    playSnip() {
+      if (!this.ctx) return;
+      const ac = this.ctx;
+      const t = ac.currentTime;
+
+      const osc = ac.createOscillator();
+      const g = ac.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(1680, t);
+      osc.frequency.exponentialRampToValueAtTime(760, t + 0.055);
+      g.gain.setValueAtTime(0.22, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(t);
+      osc.stop(t + 0.075);
+
+      const osc2 = ac.createOscillator();
+      const g2 = ac.createGain();
+      osc2.type = 'triangle';
+      osc2.frequency.setValueAtTime(2950, t);
+      osc2.frequency.exponentialRampToValueAtTime(1420, t + 0.035);
+      g2.gain.setValueAtTime(0.14, t);
+      g2.gain.exponentialRampToValueAtTime(0.001, t + 0.045);
+      osc2.connect(g2);
+      g2.connect(this.master);
+      osc2.start(t);
+      osc2.stop(t + 0.05);
+    },
+
+    playSaucerChime(count) {
+      if (!this.ctx) return;
+      const ac = this.ctx;
+      const now = ac.currentTime;
+      const hits = clamp(1 + Math.floor(count / 7), 2, 4);
+      const freqs = [2180, 2640, 3120, 3560, 2890];
+      for (let i = 0; i < hits; i++) {
+        const t = now + i * (0.045 + Math.random() * 0.025);
+        const f = freqs[(count + i * 2) % freqs.length] * (0.97 + Math.random() * 0.06);
+        const osc = ac.createOscillator();
+        const g = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, t);
+        osc.frequency.exponentialRampToValueAtTime(f * 0.985, t + 0.16);
+        const amp = 0.12 * Math.pow(0.74, i);
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(amp, t + 0.005);
+        g.gain.exponentialRampToValueAtTime(0.0008, t + 0.18);
+        osc.connect(g);
+        g.connect(this.master);
+        osc.start(t);
+        osc.stop(t + 0.2);
+      }
+    },
+
+    playPeekAlert() {
+      if (!this.ctx) return;
+      const ac = this.ctx;
+      const t = ac.currentTime;
+      const notes = [392, 523.25];
+      notes.forEach((f, idx) => {
+        const st = t + idx * 0.055;
+        const osc = ac.createOscillator();
+        const g = ac.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(f, st);
+        osc.frequency.exponentialRampToValueAtTime(f * 1.03, st + 0.11);
+        g.gain.setValueAtTime(0.001, st);
+        g.gain.linearRampToValueAtTime(0.14, st + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.001, st + 0.16);
+        osc.connect(g);
+        g.connect(this.master);
+        osc.start(st);
+        osc.stop(st + 0.18);
+      });
+    },
+
+    playFabricSlide() {
+      if (!this.ctx || !this.noiseBuf) return;
+      const ac = this.ctx;
+      const t = ac.currentTime;
+      const src = ac.createBufferSource();
+      src.buffer = this.noiseBuf;
+      const bp = ac.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(950, t);
+      bp.frequency.exponentialRampToValueAtTime(520, t + 0.16);
+      bp.Q.value = 1.6;
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.14, t + 0.025);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.17);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.master);
+      src.start(t, Math.random() * 1.2, 0.2);
+    },
+
+    playFurBrush() {
+      if (!this.ctx || !this.noiseBuf) return;
+      const ac = this.ctx;
+      const t = ac.currentTime;
+      const src = ac.createBufferSource();
+      src.buffer = this.noiseBuf;
+      const bp = ac.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1250 + Math.random() * 350, t);
+      bp.Q.value = 2.1;
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.075, t + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.master);
+      src.start(t, Math.random() * 1.3, 0.16);
+    },
+
+    playFluffMerge() {
+      if (!this.ctx) return;
+      const ac = this.ctx;
+      const t = ac.currentTime;
+      const osc = ac.createOscillator();
+      const g = ac.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(340, t);
+      osc.frequency.exponentialRampToValueAtTime(510, t + 0.09);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.11, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(t);
+      osc.stop(t + 0.15);
+    },
+
+    playFluffBounce() {
+      if (!this.ctx) return;
+      const ac = this.ctx;
+      const t = ac.currentTime;
+      const osc = ac.createOscillator();
+      const g = ac.createGain();
+      osc.type = 'sine';
+      const f = 420 + Math.random() * 140;
+      osc.frequency.setValueAtTime(f, t);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.35, t + 0.08);
+      g.gain.setValueAtTime(0.08, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(t);
+      osc.stop(t + 0.1);
+    },
+
+    playSighRelax() {
+      if (!this.ctx) return;
+      const ac = this.ctx;
+      const t = ac.currentTime;
+      const notes = [440, 554.37, 659.25];
+      notes.forEach((f, i) => {
+        const st = t + i * 0.07;
+        const osc = ac.createOscillator();
+        const g = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, st);
+        g.gain.setValueAtTime(0.001, st);
+        g.gain.linearRampToValueAtTime(0.09, st + 0.025);
+        g.gain.exponentialRampToValueAtTime(0.001, st + 0.34);
+        osc.connect(g);
+        g.connect(this.master);
+        osc.start(st);
+        osc.stop(st + 0.36);
+      });
+    },
+
+    playRoundComplete(tipCount) {
+      if (!this.ctx) return;
+      const ac = this.ctx;
+      const t = ac.currentTime;
+      const arp = [523.25, 659.25, 783.99, 987.77, 1046.5, 1318.5];
+      arp.forEach((f, i) => {
+        const st = t + 0.08 + i * 0.11;
+        const osc = ac.createOscillator();
+        const g = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, st);
+        g.gain.setValueAtTime(0.001, st);
+        g.gain.linearRampToValueAtTime(0.13, st + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0008, st + 0.65);
+        osc.connect(g);
+        g.connect(this.master);
+        osc.start(st);
+        osc.stop(st + 0.7);
+      });
+      const chimes = clamp(Math.ceil(tipCount / 6), 3, 7);
+      for (let i = 0; i < chimes; i++) {
+        const st = t + 0.04 + i * 0.055;
+        const osc = ac.createOscillator();
+        const g = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(2400 + (i % 4) * 330, st);
+        g.gain.setValueAtTime(0.08, st);
+        g.gain.exponentialRampToValueAtTime(0.001, st + 0.16);
+        osc.connect(g);
+        g.connect(this.master);
+        osc.start(st);
+        osc.stop(st + 0.18);
+      }
+    }
+  };
+
+  // Extra resonances share the original master without changing any existing sound.
+  function playOvertone(hz, endHz, gain, duration, delay = 0) {
+    const ac = AudioSys.ctx;
+    if (!ac) return;
+    const t = ac.currentTime + delay;
+    const osc = ac.createOscillator(), amp = ac.createGain();
+    osc.frequency.setValueAtTime(hz, t);
+    osc.frequency.exponentialRampToValueAtTime(endHz, t + duration);
+    amp.gain.setValueAtTime(0.0001, t);
+    amp.gain.linearRampToValueAtTime(gain, t + 0.006);
+    amp.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+    osc.connect(amp);
+    amp.connect(AudioSys.master);
+    osc.start(t);
+    osc.stop(t + duration + 0.01);
+  }
+
+  // ---------------- Lighting Stages (4 Stages + Dawn Cycle) ----------------
+  const STAGES = [
+    { // 0: Daytime Sunbeam
+      wallTop: [248, 239, 224], wallBot: [232, 218, 198],
+      sofaBack: [102, 133, 121], sofaSeat: [116, 148, 135], sofaDark: [72, 98, 88],
+      blanket: [222, 142, 122], blanketShade: [192, 112, 94],
+      beamColor: [255, 250, 228], beamAlpha: 0.23, beamShift: 0,
+      shadowStretch: 1.0, lampGlow: 0.0, ambientTint: [255, 248, 235, 0.0]
+    },
+    { // 1: Amber Late-Afternoon Sun
+      wallTop: [244, 212, 174], wallBot: [218, 178, 138],
+      sofaBack: [104, 124, 108], sofaSeat: [118, 139, 121], sofaDark: [74, 89, 77],
+      blanket: [218, 132, 106], blanketShade: [184, 99, 78],
+      beamColor: [255, 196, 108], beamAlpha: 0.30, beamShift: 115,
+      shadowStretch: 1.75, lampGlow: 0.08, ambientTint: [255, 182, 96, 0.10]
+    },
+    { // 2: Violet Twilight & Warm Reading Lamp
+      wallTop: [148, 128, 164], wallBot: [118, 102, 138],
+      sofaBack: [82, 98, 104], sofaSeat: [94, 112, 116], sofaDark: [56, 68, 74],
+      blanket: [186, 114, 112], blanketShade: [152, 86, 88],
+      beamColor: [228, 152, 178], beamAlpha: 0.13, beamShift: 210,
+      shadowStretch: 1.35, lampGlow: 0.88, ambientTint: [116, 88, 146, 0.16]
+    },
+    { // 3: Midnight Indigo & Cozy Lamp Pool
+      wallTop: [54, 66, 98], wallBot: [40, 50, 78],
+      sofaBack: [58, 76, 86], sofaSeat: [68, 88, 98], sofaDark: [39, 52, 61],
+      blanket: [156, 96, 98], blanketShade: [122, 70, 74],
+      beamColor: [145, 175, 235], beamAlpha: 0.07, beamShift: 260,
+      shadowStretch: 1.2, lampGlow: 1.0, ambientTint: [28, 38, 72, 0.24]
+    },
+    { // 4: Dawn Pale Sakura (Round 2+ bridge)
+      wallTop: [242, 214, 222], wallBot: [224, 196, 206],
+      sofaBack: [98, 124, 118], sofaSeat: [112, 139, 132], sofaDark: [68, 90, 84],
+      blanket: [220, 138, 132], blanketShade: [188, 108, 104],
+      beamColor: [255, 218, 228], beamAlpha: 0.22, beamShift: -65,
+      shadowStretch: 1.3, lampGlow: 0.25, ambientTint: [255, 205, 220, 0.08]
+    }
+  ];
+
+  const curLight = JSON.parse(JSON.stringify(STAGES[0]));
+  const rgbStr = (arr, a = 1) => a === 1
+    ? `rgb(${arr[0]|0},${arr[1]|0},${arr[2]|0})`
+    : `rgba(${arr[0]|0},${arr[1]|0},${arr[2]|0},${a.toFixed(3)})`;
+
+  // ---------------- Static Sofa Details (Buttons, 56 Weave Lines, Blanket, Lamp) ----------------
+  const TUFT_BUTTONS = [
+    { x: 225, y: 300 },
+    { x: 405, y: 248 },
+    { x: 683, y: 186 },
+    { x: 961, y: 248 },
+    { x: 1125, y: 300 }
+  ];
+
+  const WEAVE_LINES = [];
+  for (let i = 0; i < 24; i++) {
+    WEAVE_LINES.push({
+      zone: 'back',
+      x1: 85 + (i % 6) * 195 + rand(-18, 18),
+      y1: 185 + Math.floor(i / 6) * 86 + rand(-10, 10),
+      len: 110 + rand(0, 65),
+      vertical: i % 3 === 0
+    });
+  }
+  for (let i = 0; i < 32; i++) {
+    WEAVE_LINES.push({
+      zone: 'seat',
+      x1: 45 + (i % 8) * 152 + rand(-16, 16),
+      y1: 585 + Math.floor(i / 8) * 102 + rand(-12, 12),
+      len: 95 + rand(0, 75),
+      vertical: i % 4 === 0
+    });
+  }
+
+  // 32 constantly floating light dust particles
+  const DUST_COUNT = 32;
+  const dustMotes = [];
+  for (let i = 0; i < DUST_COUNT; i++) {
+    dustMotes.push({
+      x: rand(40, W - 40),
+      y: rand(30, H - 80),
+      r: rand(1.6, 3.9),
+      vx: rand(-9, 12),
+      vy: rand(-7, 6),
+      phase: rand(0, Math.PI * 2),
+      speed: rand(0.8, 1.9)
+    });
+  }
+
+  // ---------------- Layout Coordinates ----------------
+  const CAT_X = 683;
+  const CAT_Y = 362;
+  const CHIN_ZONE = { x: 683, y: 516, rx: 140, ry: 80 }; // Width 280 x Height 160 ellipse
+  const HOLLOW = { x: 256, y: 652, rx: 115, ry: 34 };    // Width ~230px shallow seam dimple
+  const SAUCER = { x: 1142, y: 854, r: 110, innerR: 74, capacity: 50 };
+  const TRIMMER_HOME = { x: 230, y: 832, angle: -0.36 };
+  const TRIMMER_SCALE = 1.25;
+  const PIVOT_DISTANCE = 24 * TRIMMER_SCALE;
+
+  // Overlapping locks from the sides of the ruff towards the chin.
+  // [offset, root height, width, length, sweep at the tip]
+  const chinTufts = [
+    [-78, 476, 108, 87, -58], [76, 476, 101, 94, 54],
+    [-55, 481, 112, 112, -28], [49, 487, 118, 106, 44], [0, 487, 140, 123, -32],
+    [37, 482, 104, 116, 26], [-77, 474, 74, 91, -36], [74, 480, 70, 82, 40],
+    [-29, 482, 88, 101, -28], [2, 483, 105, 104, 14]
+  ].map(([dx, baseY, w, h, sweep]) => ({
+    baseX: CAT_X + dx, baseY, w, h, sweep, bend: 0, bendVel: 0, shiver: 0
+  }));
+
+  // Local end of the hooked claw, shared by the silhouette and blade contact.
+  const CLAW_END = { x: 33, y: 18 };
+  const CLAW_SIZE = 1.32;
+
+  // Both front paws (width ~240px each), 5 toes + 5 digital pads + 1 palm pad = 6 pads per paw
+  const PAW_BASES = [
+    { x: 454, y: 736, side: -1 }, // Left paw (on screen left)
+    { x: 912, y: 736, side: 1 }   // Right paw (on screen right)
+  ];
+
+  const paws = PAW_BASES.map((pb, pIdx) => {
+    const toes = [];
+    for (let t = 0; t < 5; t++) {
+      const norm = t - 2; // -2..2
+      const baseAngle = -Math.PI / 2 + pb.side * 0.065 + norm * 0.55;
+      toes.push({
+        index: pIdx * 5 + t,
+        pawIndex: pIdx,
+        toeIndex: t,
+        baseAngle,
+        angle: baseAngle,
+        squish: 0,
+        squishVel: 0,
+        gleam: 0,
+        extended: false,
+        extendAnim: 0,
+        trimmed: false,
+        padX: 0,
+        padY: 0,
+        toeTipX: 0,
+        toeTipY: 0,
+        clawBaseX: 0,
+        clawBaseY: 0,
+        clawTipX: 0,
+        clawTipY: 0,
+        clawAngle: baseAngle,
+        clawScale: 0,
+        curveSign: norm === 0 ? -pb.side : (norm > 0 ? -1 : 1)
+      });
+    }
+    return {
+      index: pIdx,
+      baseX: pb.x,
+      baseY: pb.y,
+      side: pb.side,
+      x: pb.x,
+      y: pb.y,
+      palmSquish: 0,
+      palmSquishVel: 0,
+      spreadOnPress: 0,
+      pull: 0,
+      curl: 0,
+      gooPaa: 0,
+      dreamTwitch: 0,
+      toes
+    };
+  });
+
+  // ---------------- Game & Cat State ----------------
+  const state = {
+    totalTime: 0,
+    roundTime: 0,
+    idleTime: 0,
+    initialPromptShown: false,
+    roundIndex: 0,
+    trimmedCount: 0,
+    alertSchedule: [],
+    alertKind: '',
+    blinkTimer: 0,
+    wariness: 0,
+    comfortCuts: 0,
+    focus: 0,
+    landed: 0,
+    bowlDepth: 0,
+    ring: 0,
+    neighbors: 0,
+    welcome: 0,
+    startled: 0,
+    alertActive: false,
+    alertPaw: -1,
+    alertTimer: 0,
+    chinProgress: 0,
+
+    deepSleep: false,
+    afterglowTimer: 0,
+    rolloverAnim: 0,
+
+    breathPhase: 0,
+    noseTwitch: 0,
+    noseTimer: 2.8,
+    earTwitchL: 0,
+    earTwitchR: 0,
+    tailPhase: 0,
+    tailFlick: 0,
+
+    eyeOpen: 0,
+    gazeX: CAT_X,
+    gazeY: CAT_Y,
+    happySquint: 0,
+    chinLift: 0,
+    sighAnim: 0,
+    purrLevel: 0,
+    purrChainTimer: -1,
+    isChinRubbing: false,
+    strokeAccumPx: 0,
+    brushSoundCooldown: 0,
+
+    seatRipple: 0,
+    seatRippleRadius: 0
+  };
+
+  const bubble = { charge: 0, r: 0, x: CAT_X, y: CAT_Y + 28, broken: false };
+  let headPose;
+  const throwEdge = { covered: false, open: 1, start: 0, tugged: false };
+  const wool = { mode: 'loose', spin: 0, angle: null, x: 0, y: 0, rot: 0,
+    r: 0, size: 0, time: 0, side: 0, cuddle: 0, power: 0 };
+
+  function setupRoundAlerts() {
+    // Counts refer to claws already cut. Even a very content cat double-checks the last one.
+    state.alertSchedule = [
+      { kind: 'peek', at: rng() < 0.5 ? 1 : 2, latest: 3 },
+      { kind: 'watch', at: rng() < 0.5 ? 5 : 6, latest: 7 },
+      { kind: 'double', at: 9, latest: 9 }
+    ];
+    state.wariness = 0;
+    state.chinProgress = state.blinkTimer = state.comfortCuts = 0;
+    state.alertKind = '';
+    state.alertActive = state.isChinRubbing = false;
+    bubble.charge = bubble.r = 0;
+    bubble.broken = false;
+    throwEdge.covered = state.roundIndex % 2 === 1;
+    throwEdge.open = throwEdge.covered ? 0 : 1;
+    throwEdge.tugged = false;
+    if (wool.mode === 'nest') wool.mode = 'loose';
+    wool.cuddle = 0;
+  }
+  setupRoundAlerts();
+
+  // Trimmer State
+  const trimmer = {
+    x: TRIMMER_HOME.x,
+    y: TRIMMER_HOME.y,
+    bladeX: TRIMMER_HOME.x + Math.cos(TRIMMER_HOME.angle) * PIVOT_DISTANCE,
+    bladeY: TRIMMER_HOME.y + Math.sin(TRIMMER_HOME.angle) * PIVOT_DISTANCE,
+    angle: TRIMMER_HOME.angle,
+    jawOpen: 0.10,
+    dragging: false,
+    hidden: false,
+    quickHide: false,
+    targetToe: null,
+    biteToe: null,
+    biteFrames: 0,
+    shakeX: 0,
+    shakeY: 0
+  };
+
+  // Persistent Accumulations & FX Arrays
+  const flyingTips = [];
+  const saucerTips = [];   // Max 50 crescent tips
+  const fluffWisps = [];   // Drifting wisps from chin to hollow
+  const hollowWisps = [];  // Arrived wisps waiting to merge every 4
+  const fluffBalls = [];   // Max 24 merged fluff balls (3 growth stages: 15, 24, 34px)
+  const sleepBubbles = []; // Max 10 dreamy nose bubbles
+  const yarnBalls = [];    // Max 12 pastel mini yarn balls around saucer
+  const purrWaves = [];
+  const sparkles = [];
+
+  const YARN_PALETTE = [
+    ['#FFB5C8', '#E4839C'],
+    ['#AEE8D5', '#76BFA7'],
+    ['#BDE0FE', '#80B2DF'],
+    ['#E2C6FF', '#B28EE0'],
+    ['#FFE6A7', '#DFBA68'],
+    ['#FFC9A9', '#E09870']
+  ];
+
+  // ---------------- Pointer Handling ----------------
+  const pointer = {
+    active: false,
+    id: null,
+    x: 0,
+    y: 0,
+    lastX: 0,
+    lastY: 0,
+    pad: null,
+    mode: 'none',
+    downX: 0, downY: 0, downTime: 0,
+    sweep: 0, lastMove: 0
+  };
+
+  function toCanvasCoords(e) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: (e.clientX - rect.left) * (W / rect.width),
+      y: (e.clientY - rect.top) * (H / rect.height)
+    };
+  }
+
+  function inChinZone(x, y, margin = 1.12) {
+    const dx = (x - CHIN_ZONE.x) / (CHIN_ZONE.rx * margin);
+    const dy = (y - CHIN_ZONE.y) / (CHIN_ZONE.ry * margin);
+    return dx * dx + dy * dy <= 1;
+  }
+
+  function computeDragOffset(px, py) {
+    const offX = Math.tanh((CAT_X - px) / 280) * 32;
+    const offY = -Math.sqrt(Math.max(100, 65 * 65 - offX * offX));
+    return { offX, offY };
+  }
+
+  function extendOneClawOnPaw(paw) {
+    const candidates = paw.toes.filter(t => !t.trimmed && !t.extended);
+    if (candidates.length > 0) {
+      const pick = candidates[0];
+      pick.extended = true;
+      pick.squishVel += 7.5;
+      AudioSys.playClawExtend();
+    } else {
+      const already = paw.toes.find(t => !t.trimmed && t.extended);
+      if (already) {
+        already.squishVel += 6.5;
+      }
+    }
+  }
+
+  function bounceFluffAt(px, py, radius = 64) {
+    let hit = false;
+    for (const fb of fluffBalls) {
+      const dx = fb.x - px;
+      const dy = fb.y - py;
+      const d = Math.hypot(dx, dy);
+      if (d < radius + fb.r) {
+        const nx = d > 1 ? dx / d : (rng() - 0.5);
+        fb.vx += nx * rand(80, 170) + (pointer.x - pointer.lastX) * 5;
+        fb.vy = -rand(140, 240);
+        fb.squish = 0.35;
+        hit = true;
+      }
+    }
+    if (hit) AudioSys.playFluffBounce();
+    return hit;
+  }
+
+  function spawnChinStrokeWisps() {
+    const count = 8 + Math.floor(rng() * 5); // 8 to 12 clean white wisps per stroke
+    for (let i = 0; i < count; i++) {
+      const startX = CHIN_ZONE.x + rand(-88, 88);
+      const startY = CHIN_ZONE.y + rand(-25, 36);
+      const targetX = HOLLOW.x + rand(-82, 82);
+      const targetY = HOLLOW.y + rand(-14, 16);
+      fluffWisps.push({
+        x: startX,
+        y: startY,
+        sx: startX,
+        sy: startY,
+        tx: targetX,
+        ty: targetY,
+        ctrlX: lerp(startX, targetX, 0.35) + rand(-65, 35),
+        ctrlY: lerp(startY, targetY, 0.65) + rand(-40, 45),
+        t: 0,
+        dur: rand(0.85, 1.45),
+        r: rand(3.2, 5.2),
+        rot: rand(0, Math.PI * 2)
+      });
+    }
+  }
+
+  function triggerPurrPropagation() {
+    state.purrChainTimer = 0;
+    purrWaves.push({ x: CHIN_ZONE.x, y: CHIN_ZONE.y, r: 24, alpha: 0.75 });
+  }
+
+  function needsHide() {
+    return state.alertKind === 'watch' && !trimmer.hidden;
+  }
+
+  function beginAlert(kind, pawIndex) {
+    state.alertKind = kind;
+    state.alertActive = true;
+    state.alertPaw = pawIndex;
+    state.gazeX = paws[pawIndex].x;
+    state.gazeY = paws[pawIndex].y;
+    state.isChinRubbing = false;
+    state.alertTimer = state.chinProgress = state.blinkTimer = 0;
+    state.tailFlick = 1;
+    trimmer.biteFrames = 0;
+    trimmer.biteToe = null;
+    AudioSys.playPeekAlert();
+  }
+
+  function checkApproach(toe, distance) {
+    const next = state.alertSchedule[0];
+    if (state.alertActive || !next) return;
+    const cozy = state.comfortCuts > 0;
+    const early = state.wariness >= 0.65 && next.kind !== 'double';
+    const due = next.kind === 'double' ? 9
+      : cozy ? Math.min(next.at + 1, next.latest) : next.at - Number(early);
+    const radius = cozy ? 63 : 100 + state.wariness * 65;
+    if (state.trimmedCount >= due && distance <= radius) {
+      state.alertSchedule.shift();
+      beginAlert(next.kind, toe.pawIndex);
+    }
+  }
+
+  function overBlanket(x, y) {
+    return x >= -20 && x <= (y < 450 ? 194 : 166) && y > 185 && y < 735 - x * 0.4;
+  }
+
+  function hideTrimmer() {
+    trimmer.dragging = false;
+    trimmer.hidden = trimmer.quickHide = true;
+    state.alertTimer = 0;
+    pointer.mode = 'free';
+    AudioSys.playFabricSlide();
+  }
+
+  function popBreath(x) {
+    if (bubble.r < 8 || state.deepSleep || state.rolloverAnim > 0) return;
+    for (let k = 0; k < 14; k++) {
+      const a = Math.PI * k / 7;
+      sparkles.push({ x: bubble.x + Math.cos(a) * bubble.r, y: bubble.y + Math.sin(a) * bubble.r,
+        vx: Math.cos(a) * 105, vy: Math.sin(a) * 105, r: rand(2, 5),
+        life: 0.48, maxLife: 0.48, color: k % 2 ? '#B3E8FF' : '#FFFFFF' });
+    }
+    bubble.broken = true;
+    bubble.r = bubble.charge = 0;
+    playOvertone(520, 1480, 0.11, 0.086);
+    state.earTwitchL = state.earTwitchR = 1;
+    state.isChinRubbing = false;
+    state.chinProgress = 0;
+    // A startle must never consume a scheduled watch or unlock the final claw.
+    if (!state.alertActive) beginAlert('startle', x < CAT_X ? 0 : 1);
+    else if (state.blinkTimer > 0) beginAlert('recheck', state.alertPaw);
+    else state.alertTimer = 0;
+  }
+
+  function handleChinStroke(px, py, dx, dy) {
+    if (needsHide() || state.blinkTimer > 0 ||
+        (state.alertKind === 'recheck' && state.alertTimer < 0.2)) return;
+    state.isChinRubbing = true;
+    const dist = Math.hypot(dx, dy);
+    state.purrLevel = clamp(state.purrLevel + 0.35, 0.65, 1.0);
+    bubble.charge = Math.min(1, bubble.charge + Math.min(100, dist) / 300);
+
+    // Part the 10 chin fur tufts along finger trajectory
+    for (const tuft of chinTufts) {
+      const d = Math.hypot(tuft.baseX - px, tuft.baseY + tuft.h * 0.55 - py);
+      if (d < 85) {
+        const push = (1 - d / 85);
+        const dir = Math.abs(dx) > 0.6 ? Math.sign(dx) : Math.sign(tuft.baseX - px || 1);
+        tuft.bendVel += dir * push * 18;
+      }
+    }
+
+    if (dist > 1.5 && state.brushSoundCooldown <= 0) {
+      AudioSys.playFurBrush();
+      state.brushSoundCooldown = 0.14;
+      if (purrWaves.length < 5) {
+        purrWaves.push({ x: px, y: py, r: 16, alpha: 0.55 });
+      }
+    }
+
+    state.strokeAccumPx += dist;
+    if (state.strokeAccumPx >= 78) {
+      state.strokeAccumPx = 0;
+      spawnChinStrokeWisps();
+      if (!state.alertActive) {
+        triggerPurrPropagation();
+      }
+    }
+
+    if (state.alertActive) {
+      state.chinProgress += dist / (state.alertKind === 'recheck' ? 56 : 74);
+      if (state.chinProgress >= 1.0) {
+        state.chinProgress = 0;
+        if (state.alertKind === 'double') {
+          // Hold the paw and block both blades through the false finish.
+          state.blinkTimer = 0.48;
+          state.isChinRubbing = false;
+          triggerPurrPropagation();
+          return;
+        }
+        state.alertActive = false;
+        state.alertKind = '';
+        trimmer.hidden = false;
+        state.wariness *= 0.32;
+        state.sighAnim = 1.0;
+        AudioSys.playSighRelax();
+        spawnChinStrokeWisps();
+        triggerPurrPropagation();
+      }
+    }
+  }
+
+  function insideHollow(x, y) {
+    return Math.hypot((x - HOLLOW.x) / 120, (y - HOLLOW.y) / 74) <= 1;
+  }
+
+  function windWool(x, y) {
+    const dx = x - HOLLOW.x, dy = y - HOLLOW.y;
+    if (Math.hypot(dx, dy) < 10 || Math.hypot(dx / 146, dy / 112) > 1) {
+      wool.angle = null;
+      return;
+    }
+    const angle = Math.atan2(dy, dx);
+    if (wool.angle !== null) {
+      // Signed angle accumulation lets either hand wind it, without counting a scrub.
+      const delta = angle - wool.angle;
+      const turn = Math.atan2(Math.sin(delta), Math.cos(delta));
+      if (Math.abs(turn) < 2.1) wool.spin += turn;
+    }
+    wool.angle = angle;
+    if (Math.abs(wool.spin) < Math.PI * 1.55) return;
+    const mass = hollowWisps.length + fluffBalls.reduce((n, ball) => n + 4 * ball.stage, 0);
+    wool.power = mass >= 12 ? 2 : 1;
+    wool.size = 31 + Math.min(15, mass * 0.65);
+    wool.mode = 'roll';
+    wool.time = 0;
+    wool.x = HOLLOW.x;
+    wool.y = HOLLOW.y;
+    wool.r = 12;
+    wool.rot = wool.spin;
+    wool.spin = 0;
+    hollowWisps.length = fluffBalls.length = 0;
+    pointer.mode = 'rolled';
+    AudioSys.playFluffMerge();
+  }
+
+  function woolTarget(x, y) {
+    if (inChinZone(x, y, 1.32) || Math.hypot(x - CAT_X, y - 595) < 90) return 0;
+    const paw = paws.find(p => Math.hypot(x - p.x, y - p.y) < 192);
+    return paw ? paw.side : null;
+  }
+
+  function releaseWool(x, y, cancelled) {
+    const side = cancelled ? null : woolTarget(x, y);
+    if (side === null) {
+      wool.mode = 'ready';
+      return;
+    }
+    wool.mode = 'nest';
+    wool.side = side;
+    wool.time = 0;
+    state.comfortCuts = wool.power;
+    state.wariness *= 0.25;
+    state.purrLevel = 1;
+    triggerPurrPropagation();
+    AudioSys.playFluffBounce();
+  }
+
+  function updateWool(dt) {
+    const nestled = wool.mode === 'nest';
+    wool.time += dt;
+    const leaning = nestled && wool.time < 2.2 && !state.alertActive && !state.deepSleep;
+    wool.cuddle = damp(wool.cuddle, leaning ? 1 : 0, 5, dt);
+    if (leaning) state.purrLevel = Math.max(state.purrLevel, 0.94);
+    if (wool.mode === 'loose') {
+      if (pointer.mode !== 'wind') wool.spin = damp(wool.spin, 0, 8, dt);
+      return;
+    }
+    wool.r = damp(wool.r, wool.size, 10, dt);
+    if (wool.mode === 'roll') {
+      const t = Math.min(1, wool.time / 0.75);
+      wool.x = HOLLOW.x - Math.sin(t * Math.PI * 0.65) * 48;
+      wool.y = HOLLOW.y + t * 88 - Math.abs(Math.sin(t * Math.PI * 2)) * (1 - t) * 45;
+      wool.rot -= 5 * dt;
+      if (t === 1) {
+        wool.mode = 'ready';
+        AudioSys.playFluffBounce();
+      }
+    } else if (wool.mode === 'ready') {
+      wool.x = damp(wool.x, 213, 9, dt);
+      wool.y = damp(wool.y, 740, 9, dt);
+    } else if (nestled) {
+      // A ball offered at a paw is gathered up against the nearer cheek.
+      wool.x = damp(wool.x, CAT_X + wool.side * 144, 7, dt);
+      wool.y = damp(wool.y, 538 - Math.abs(wool.side) * 30 + Math.sin(state.breathPhase) * 3, 7, dt);
+      if (wool.time > 2.3 || state.deepSleep) {
+        wool.size = 0;
+        if (wool.r < 1) wool.mode = 'loose';
+      }
+    }
+  }
+
+  function startNextRoundRollover() {
+    if (state.rolloverAnim > 0) return;
+    state.rolloverAnim = 0.001;
+    AudioSys.playFabricSlide();
+  }
+
+  canvas.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    AudioSys.init();
+    if (pointer.active) return;
+
+    const pt = toCanvasCoords(e);
+    pointer.active = true;
+    pointer.id = e.pointerId;
+    pointer.x = pointer.lastX = pt.x;
+    pointer.y = pointer.lastY = pt.y;
+    pointer.downX = pt.x;
+    pointer.downY = pt.y;
+    pointer.sweep = 0;
+    pointer.downTime = pointer.lastMove = performance.now();
+    state.idleTime = 0;
+
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+
+    // Allow tapping during deep-sleep afterglow (after brief beat) to advance right away
+    if (state.deepSleep && state.afterglowTimer < 2.8 && state.rolloverAnim === 0) {
+      startNextRoundRollover();
+      pointer.mode = 'free';
+      return;
+    }
+
+    if (state.rolloverAnim > 0 || state.deepSleep) {
+      pointer.mode = 'free';
+      return;
+    }
+
+    if (bubble.r >= 8 && Math.hypot(pt.x - bubble.x, pt.y - bubble.y) < bubble.r + 5) {
+      popBreath(pt.x);
+      pointer.mode = 'free';
+      return;
+    }
+    if ((wool.mode === 'ready' || wool.mode === 'roll') &&
+        Math.hypot(pt.x - wool.x, pt.y - wool.y) < wool.r + 18) {
+      pointer.mode = 'wool';
+      wool.mode = 'carry';
+      AudioSys.playFluffBounce();
+      return;
+    }
+    if (throwEdge.covered && pt.x > 292 && pt.x < 622 && pt.y > 555 && pt.y < 908) {
+      pointer.mode = 'peel';
+      throwEdge.start = throwEdge.open;
+      AudioSys.playFabricSlide();
+      return;
+    }
+    if (wool.mode === 'loose' && insideHollow(pt.x, pt.y)) {
+      pointer.mode = 'wind';
+      wool.spin = 0;
+      wool.angle = null;
+      windWool(pt.x, pt.y);
+      bounceFluffAt(pt.x, pt.y, 48);
+      return;
+    }
+
+    // Measure from the pivot through both finger loops, in tool coordinates.
+    const tx = pt.x - trimmer.x, ty = pt.y - trimmer.y;
+    const u = Math.cos(trimmer.angle), v = Math.sin(trimmer.angle);
+    const along = -(tx * u + ty * v);
+    const across = ty * u - tx * v;
+    const grab = Math.hypot(along - clamp(along, 0, 118 * TRIMMER_SCALE), across);
+    if (grab <= 80 && trimmer.biteFrames === 0 && !trimmer.hidden) {
+      trimmer.dragging = true;
+      trimmer.quickHide = false;
+      pointer.mode = 'trimmer';
+      const { offX, offY } = computeDragOffset(pt.x, pt.y);
+      trimmer.bladeX = pt.x + offX;
+      trimmer.bladeY = pt.y + offY;
+      // Pretend-sleep tell: ear & tail react immediately
+      if (pt.x < CAT_X) state.earTwitchL = 0.85; else state.earTwitchR = 0.85;
+      state.tailFlick = 1.0;
+      return;
+    }
+
+    // 2. Check Chin Zone
+    if (inChinZone(pt.x, pt.y, 1.15)) {
+      pointer.mode = 'chin';
+      state.strokeAccumPx = 28;
+      handleChinStroke(pt.x, pt.y, 0, 0);
+      return;
+    }
+
+    // 3. Check Paw Digital Pads & Large Central Palm Pads
+    for (const paw of paws) {
+      if (throwEdge.covered && paw.index === 0) continue;
+      // Digital pads (5 per paw)
+      let bestToe = null;
+      let bestDist = 40;
+      for (const toe of paw.toes) {
+        const dPad = Math.hypot(pt.x - toe.padX, pt.y - toe.padY);
+        const dTip = Math.hypot(pt.x - toe.toeTipX, pt.y - toe.toeTipY);
+        const d = Math.min(dPad, dTip * 1.05);
+        if (d < bestDist) {
+          bestDist = d;
+          bestToe = toe;
+        }
+      }
+      if (bestToe) {
+        pointer.pad = bestToe;
+        bestToe.squishVel = 24;
+        AudioSys.playPadSquish(false);
+        if (!bestToe.trimmed && !bestToe.extended && !state.deepSleep) {
+          bestToe.extended = true;
+          AudioSys.playClawExtend();
+        }
+        pointer.mode = 'free';
+        return;
+      }
+
+      // Central metacarpal palm pad
+      const palmX = paw.x;
+      const palmY = paw.y + 30;
+      const dx = (pt.x - palmX) / 56;
+      const dy = (pt.y - palmY) / 48;
+      if (dx * dx + dy * dy <= 1.0) {
+        pointer.pad = paw;
+        paw.palmSquishVel = 24;
+        AudioSys.playPadSquish(true);
+        if (!state.deepSleep) {
+          extendOneClawOnPaw(paw);
+        }
+        pointer.mode = 'free';
+        return;
+      }
+    }
+
+    // 4. Check Fluff Balls in bottom-left hollow
+    if (bounceFluffAt(pt.x, pt.y, 54)) {
+      pointer.mode = 'free';
+      return;
+    }
+
+    pointer.mode = 'free';
+  });
+
+  canvas.addEventListener('pointermove', e => {
+    if (!pointer.active || e.pointerId !== pointer.id) return;
+    e.preventDefault();
+    const pt = toCanvasCoords(e);
+    const dx = pt.x - pointer.x;
+    const dy = pt.y - pointer.y;
+    pointer.lastX = pointer.x;
+    pointer.lastY = pointer.y;
+    pointer.x = pt.x;
+    pointer.y = pt.y;
+    state.idleTime = 0;
+    if (state.deepSleep || state.rolloverAnim > 0) return;
+    if (pointer.mode === 'peel') {
+      // Lift the free corner and pull it back towards the left arm of the sofa.
+      const travel = Math.max(0, pointer.downX - pt.x, pointer.downY - pt.y, (pt.y - pointer.downY) * 0.8);
+      throwEdge.open = clamp(throwEdge.start + travel / 255, 0, 1);
+      const elapsed = Math.max(0.025, (performance.now() - pointer.downTime) / 1000);
+      if (!throwEdge.tugged && travel > 68 && travel / elapsed > 870) {
+        throwEdge.tugged = true;
+        state.wariness = 0.95;
+        if (bubble.r >= 8) popBreath(pt.x);
+        else if (!state.alertActive) beginAlert('startle', 0);
+      }
+      if (throwEdge.open >= 0.8) {
+        throwEdge.covered = false;
+        pointer.mode = 'peeled';
+        paws[0].gooPaa = 1;
+        for (const toe of paws[0].toes) toe.gleam = 1;
+      }
+      return;
+    }
+    if (pointer.mode === 'wind') {
+      windWool(pt.x, pt.y);
+      return;
+    }
+    if (pointer.mode === 'rolled' || pointer.mode === 'peeled') return;
+    if (pointer.mode === 'wool') {
+      wool.x = clamp(pt.x, 0, W);
+      wool.y = clamp(pt.y, 0, H);
+      wool.rot += dx / 45;
+      return;
+    }
+
+    // Measure a short sweep in canvas units, independently of event frequency.
+    // Reaching from the handle, or sliding back to the blanket, is safe.
+    const now = performance.now();
+    const interval = now - pointer.lastMove;
+    pointer.lastMove = now;
+    pointer.sweep *= Math.exp(-interval / 85);
+    const onCat = (x, y) => Math.hypot((x - CAT_X) / 310, (y - 460) / 212) <= 1;
+    const nearNose = Math.hypot(pt.x - bubble.x, pt.y - bubble.y) < bubble.r + 10;
+    if (!trimmer.dragging && bubble.r >= 8 && onCat(pt.x, pt.y) && onCat(pointer.lastX, pointer.lastY)) {
+      pointer.sweep += Math.hypot(dx, dy) * Math.min(1, 105 / Math.max(interval, 1));
+      if (pointer.sweep > (nearNose ? 52 : 236)) {
+        popBreath(pt.x);
+        return;
+      }
+    }
+    if (pointer.pad) {
+      const pad = pointer.pad;
+      if (pad.toes ? Math.hypot(pt.x - pad.x, pt.y - pad.y - 32) > 62
+                   : Math.hypot(pt.x - pad.padX, pt.y - pad.padY) > 46) {
+        pointer.pad = null;
+      }
+    }
+
+    if (pointer.mode === 'trimmer' && trimmer.dragging) {
+      if (needsHide() && overBlanket(pt.x, pt.y)) {
+        hideTrimmer();
+        return;
+      }
+      // Preserve the single sliding gesture for a one-eyed peek.
+      if (state.alertActive && !needsHide() && (inChinZone(pt.x, pt.y, 1.32) || (pt.y < 585 && dy < -1.5 && Math.abs(pt.x - CHIN_ZONE.x) < 210))) {
+        trimmer.dragging = false;
+        trimmer.quickHide = true;
+        AudioSys.playFabricSlide();
+        pointer.mode = 'chin';
+        state.strokeAccumPx = 30;
+        handleChinStroke(pt.x, pt.y, 0, 0);
+        return;
+      }
+
+      if (Math.hypot(dx, dy) > 2.2 && !state.alertActive) {
+        if (trimmer.bladeX < CAT_X) {
+          state.earTwitchL = Math.max(state.earTwitchL, 0.48);
+        } else {
+          state.earTwitchR = Math.max(state.earTwitchR, 0.48);
+        }
+        state.tailFlick = Math.min(1, state.tailFlick + 0.09);
+      }
+      return;
+    }
+
+    if (inChinZone(pt.x, pt.y, 1.18) && !state.deepSleep && state.rolloverAnim === 0) {
+      const entering = pointer.mode !== 'chin' || !inChinZone(pointer.lastX, pointer.lastY, 1.18);
+      pointer.mode = 'chin';
+      handleChinStroke(pt.x, pt.y, entering ? 0 : dx, entering ? 0 : dy);
+    } else {
+      state.isChinRubbing = false;
+      if (Math.hypot(pt.x - HOLLOW.x, pt.y - HOLLOW.y) < 140 && Math.hypot(dx, dy) > 2) {
+        bounceFluffAt(pt.x, pt.y, 36);
+      }
+    }
+  });
+
+  function endPointer(e) {
+    if (!pointer.active || (e && e.pointerId !== pointer.id)) return;
+    const cancelled = !e || e.type !== 'pointerup';
+    if (pointer.mode === 'wool') releaseWool(pointer.x, pointer.y, cancelled);
+    if (trimmer.dragging && needsHide() && !cancelled &&
+        (overBlanket(pointer.x, pointer.y) || overBlanket(trimmer.bladeX, trimmer.bladeY))) hideTrimmer();
+    if (trimmer.dragging) {
+      trimmer.dragging = false;
+      trimmer.quickHide = state.alertActive;
+      AudioSys.playFabricSlide();
+    }
+    state.isChinRubbing = false;
+    pointer.active = false;
+    pointer.pad = null;
+    pointer.id = null;
+    pointer.mode = 'none';
+  }
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+  canvas.addEventListener('lostpointercapture', endPointer);
+  window.addEventListener('blur', () => endPointer());
+
+  // ---------------- Spawners & Completion Chains ----------------
+  function spawnSleepBubble() {
+    if (sleepBubbles.length >= 10) {
+      const oldest = sleepBubbles.shift();
+      for (let k = 0; k < 5; k++) {
+        sparkles.push({
+          x: oldest.x, y: oldest.y,
+          vx: rand(-35, 35), vy: rand(-45, 25),
+          r: rand(2, 4), life: 0.55, maxLife: 0.55,
+          color: '#FFF4C8'
+        });
+      }
+    }
+    sleepBubbles.push({
+      x: CAT_X + rand(-12, 12),
+      y: CAT_Y + 36,
+      vx: rand(-14, 16),
+      vy: -rand(16, 28),
+      r: 3,
+      targetR: rand(10, 18),
+      wobble: rand(0, Math.PI * 2),
+      hueShift: rand(0, 1)
+    });
+  }
+
+  function mergeFourHollowWisps() {
+    const batch = hollowWisps.splice(0, 4);
+    let mx = 0, my = 0;
+    for (const w of batch) { mx += w.x; my += w.y; }
+    mx /= 4; my /= 4;
+
+    AudioSys.playFluffMerge();
+    spawnSleepBubble();
+
+    for (let k = 0; k < 6; k++) {
+      sparkles.push({
+        x: mx, y: my,
+        vx: rand(-45, 45), vy: rand(-55, 20),
+        r: rand(2, 3.8), life: 0.45, maxLife: 0.45,
+        color: '#FFFFFF'
+      });
+    }
+
+    // Grow existing ball (3 stages: 15px -> 24px -> 34px diameter) or add new up to max 24
+    let upgraded = null;
+    for (const fb of fluffBalls) {
+      if (fb.stage < 3 && (fluffBalls.length >= 24 || (Math.hypot(fb.x - mx, fb.y - my) < 42 && rng() < 0.62))) {
+        upgraded = fb;
+        break;
+      }
+    }
+    if (!upgraded && fluffBalls.length >= 24) {
+      upgraded = fluffBalls.find(fb => fb.stage < 3) || fluffBalls[0];
+    }
+
+    const STAGE_RADII = [0, 7.5, 12, 17]; // Diameters: 15px, 24px, 34px
+    if (upgraded) {
+      upgraded.stage = Math.min(3, upgraded.stage + 1);
+      upgraded.targetR = STAGE_RADII[upgraded.stage];
+      upgraded.vy = -rand(75, 120);
+      upgraded.squish = 0.45;
+    } else {
+      fluffBalls.push({
+        x: clamp(mx, HOLLOW.x - 86, HOLLOW.x + 86),
+        y: clamp(my, HOLLOW.y - 14, HOLLOW.y + 12),
+        vx: rand(-25, 25),
+        vy: -rand(65, 110),
+        stage: 1,
+        r: 4,
+        targetR: STAGE_RADII[1],
+        squish: 0.4,
+        rot: rand(0, Math.PI * 2),
+        seed: rand(0, 100)
+      });
+    }
+  }
+
+  function spawnMiniYarnBall() {
+    const slotIdx = yarnBalls.length < 12 ? yarnBalls.length : (state.roundIndex % 12);
+    // Arrange neatly around outer rim of saucer (R ~ 132px around SAUCER)
+    const slotAngles = [
+      2.95, 2.68, 2.40, 2.12, 3.24, 3.55,
+      3.86, 4.18, 4.50, 4.82, 5.14, 1.84
+    ];
+    const ang = slotAngles[slotIdx];
+    const dist = 132;
+    const tx = clamp(SAUCER.x + Math.cos(ang) * dist, 960, W - 36);
+    const ty = clamp(SAUCER.y + Math.sin(ang) * dist, 705, H - 32);
+    const pal = YARN_PALETTE[(state.roundIndex) % YARN_PALETTE.length];
+
+    const orb = {
+      sx: 995,
+      sy: 548,
+      x: 995,
+      y: 548,
+      tx,
+      ty,
+      t: 0,
+      dur: 1.35,
+      r: 14, // Diameter 28px
+      rot: 0,
+      mainColor: pal[0],
+      shadeColor: pal[1],
+      bounce: 0
+    };
+
+    if (yarnBalls.length < 12) {
+      yarnBalls.push(orb);
+    } else {
+      yarnBalls[slotIdx] = orb;
+    }
+  }
+
+  function triggerTenClawFinale() {
+    state.deepSleep = true;
+    state.afterglowTimer = 3.6;
+    if (!bubble.broken && bubble.charge > 0) {
+      state.neighbors++;
+      state.welcome = 1;
+    }
+    state.purrLevel = 1.0;
+    AudioSys.playRoundComplete(saucerTips.length + 1);
+
+    // Saucer tips shimmer & lightly hop
+    saucerTips.forEach((st, idx) => {
+      st.glint = 1.0 + (idx % 6) * 0.14;
+      st.vx += rand(-45, 45);
+      st.vy += rand(-45, 45);
+      st.vrot += rand(-5, 5);
+    });
+
+    // Overhead sleep bubbles pop into warm glowing motes
+    while (sleepBubbles.length > 0) {
+      const b = sleepBubbles.pop();
+      for (let k = 0; k < 7; k++) {
+        sparkles.push({
+          x: b.x, y: b.y,
+          vx: rand(-70, 70), vy: rand(-80, 40),
+          r: rand(2.5, 5.2), life: 0.95, maxLife: 0.95,
+          color: k % 2 === 0 ? '#FFE699' : '#FFD1DC'
+        });
+      }
+    }
+
+    // Hollow fluff balls loft upward and settle extra soft
+    for (const fb of fluffBalls) {
+      fb.vy = -rand(165, 255);
+      fb.vx += rand(-55, 55);
+      fb.squish = 0.4;
+    }
+
+    // Roll out 1 pastel mini yarn ball from behind sofa
+    spawnMiniYarnBall();
+  }
+
+  // Older slivers spread across the bottom, newer ones sit nearer the crest.
+  // Keep the left/right order stable as the pile grows.
+  function pileSpot(index, count, placement) {
+    const depth = Math.sqrt(count - 1 - index);
+    const base = Math.sqrt(count - 1);
+    const spacing = Math.min(11.5, (SAUCER.innerR - 16) / Math.max(1, base));
+    return {
+      x: SAUCER.x + placement.side * spacing * depth + placement.jitterX,
+      y: SAUCER.y + 9 + base * 1.7 - (base - depth) * 9 + placement.jitterY
+    };
+  }
+
+  function performClawSnip(toe) {
+    toe.trimmed = true;
+    toe.extended = false;
+    state.trimmedCount += 1;
+    state.startled = 1;
+    const softened = state.comfortCuts > 0;
+    if (softened) state.comfortCuts--;
+    AudioSys.playSnip();
+
+    // Sparkle burst at clean snip point
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + rand(-0.2, 0.2);
+      const sp = rand(35, 95);
+      sparkles.push({
+        x: toe.clawTipX,
+        y: toe.clawTipY,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp,
+        r: rand(2.0, 3.8),
+        life: 0.38,
+        maxLife: 0.38,
+        color: '#FFFDF5'
+      });
+    }
+
+    // Launch spinning crescent tip along parabolic trajectory into bottom-right saucer
+    const landAngle = rand(0, Math.PI * 2);
+    const landRad = Math.sqrt(rng()) * 4;
+    // Space successive landings by the golden ratio. Retain each chip's
+    // side when the oldest chip leaves the collection at capacity.
+    const serial = state.roundIndex * 10 + state.trimmedCount - 1;
+    const placement = {
+      side: 2 * ((0.5 + serial * 0.618034) % 1) - 1,
+      jitterX: Math.cos(landAngle) * landRad,
+      jitterY: Math.sin(landAngle) * landRad * 0.8
+    };
+    const count = Math.min(SAUCER.capacity, saucerTips.length + flyingTips.length + 1);
+    const spot = pileSpot(count - 1, count, placement);
+    flyingTips.push({
+      softened,
+      sx: toe.clawTipX,
+      sy: toe.clawTipY,
+      x: toe.clawTipX,
+      y: toe.clawTipY,
+      tx: spot.x,
+      ty: spot.y,
+      placement,
+      arcH: 135 + rand(0, 45),
+      t: 0,
+      dur: 0.52,
+      rot: toe.clawAngle,
+      vrot: (rng() < 0.5 ? 1 : -1) * rand(11, 17),
+      curveSign: toe.curveSign
+    });
+
+    if (state.trimmedCount >= 10) {
+      if (trimmer.dragging) {
+        trimmer.dragging = false;
+      }
+      triggerTenClawFinale();
+    }
+  }
+
+  // ---------------- Simulation Update ----------------
+  function getTargetLightingStage() {
+    const t = state.roundTime;
+    const c = state.trimmedCount;
+    if (c >= 8) return 3;
+    if (state.roundIndex === 0) {
+      const timeStage = t < 30 ? 0 : t < 60 ? 1 : t < 90 ? 2 : 3;
+      const clawStage = c <= 2 ? 0 : c <= 5 ? 1 : c <= 8 ? 2 : 3;
+      return Math.max(timeStage, clawStage);
+    } else {
+      // Round 2+: seamless cycle Dawn Sakura (4) -> Day (0) -> Sunset (1) -> Twilight (2) -> Midnight (3)
+      const timeSlot = t < 20 ? 4 : t < 45 ? 0 : t < 70 ? 1 : t < 95 ? 2 : 3;
+      const clawSlot = c <= 1 ? 4 : c <= 3 ? 0 : c <= 5 ? 1 : c <= 8 ? 2 : 3;
+      const order = [4, 0, 1, 2, 3];
+      return order[Math.max(order.indexOf(timeSlot), order.indexOf(clawSlot))];
+    }
+  }
+
+  function updateLighting(dt) {
+    const midnight = state.trimmedCount >= 8 && (!state.deepSleep || state.afterglowTimer > 3);
+    state.focus = damp(state.focus, midnight ? 1 : 0, 3, dt);
+    const target = STAGES[getTargetLightingStage()];
+    const k = 1 - Math.exp(-dt * 1.15); // ~2.5s smooth transition
+    const vecKeys = ['wallTop', 'wallBot', 'sofaBack', 'sofaSeat', 'sofaDark', 'blanket', 'blanketShade', 'beamColor', 'ambientTint'];
+    for (const key of vecKeys) {
+      for (let i = 0; i < curLight[key].length; i++) {
+        curLight[key][i] = lerp(curLight[key][i], target[key][i], k);
+      }
+    }
+    curLight.beamAlpha = lerp(curLight.beamAlpha, target.beamAlpha, k);
+    curLight.beamShift = lerp(curLight.beamShift, target.beamShift, k);
+    curLight.shadowStretch = lerp(curLight.shadowStretch, target.shadowStretch, k);
+    curLight.lampGlow = lerp(curLight.lampGlow, target.lampGlow, k);
+  }
+
+  function ringBowl(softened) {
+    state.landed++;
+    const height = Math.sqrt((saucerTips.length - 1) / (SAUCER.capacity - 1));
+    state.ring = 1;
+    // A light, delayed ceramic partial rings longer over a larger pile.
+    if (height > 0) {
+      playOvertone(1490, 1484, height * 0.115, 0.26 + height * 0.81, 0.018);
+      playOvertone(3880, 3878, height * 0.042, 0.21 + height * 0.47, 0.074);
+    }
+    state.earTwitchR = 1.15 + height * 0.45;
+    state.earTwitchL = Math.max(state.earTwitchL, 0.38 + height * 0.54);
+    state.wariness = Math.min(1, state.wariness + (0.08 + 0.22 * height) * (softened ? 0.22 : 1));
+    if (state.landed % 10 === 0) {
+      for (let k = -3; k <= 3; k++) {
+        sparkles.push({ x: SAUCER.x + k * 30, y: SAUCER.y - 60 + k * k * 3,
+          vx: k * 11, vy: rand(-110, -65), r: rand(3, 5.5), life: 1, maxLife: 1, color: '#FFF4C2' });
+      }
+    }
+  }
+
+  function update(dt) {
+    state.totalTime += dt;
+    state.roundTime += dt;
+    state.idleTime += dt;
+    if (state.brushSoundCooldown > 0) state.brushSoundCooldown -= dt;
+
+    updateLighting(dt);
+    updateWool(dt);
+    state.ring = Math.max(0, state.ring - dt * 2.3);
+    state.startled = Math.max(0, state.startled - dt * 2.9);
+    state.welcome = Math.max(0, state.welcome - dt / 2.6);
+    const rank = Math.floor(state.landed / 10);
+    state.bowlDepth = damp(state.bowlDepth, rank / (rank + 1.45), 5, dt);
+    if (pointer.mode !== 'peel') {
+      throwEdge.open = damp(throwEdge.open, throwEdge.covered ? 0 : 1, 8, dt);
+    }
+
+    // 3-second initial idle onboarding: one paw gently opens/closes ("goo-paa") and pink pads gleam
+    if (!state.initialPromptShown && state.idleTime >= 3.0) {
+      state.initialPromptShown = true;
+      paws[0].gooPaa = 1.0;
+      for (const toe of paws[0].toes) toe.gleam = 1.0;
+    }
+    // Repeat gentle living idle micro-movements if untouched for long stretches
+    if (state.idleTime > 8.0 && Math.floor((state.idleTime - dt) / 7) !== Math.floor(state.idleTime / 7)) {
+      const p = paws[rng() < 0.5 ? 0 : 1];
+      p.dreamTwitch = 1.0;
+      for (const toe of p.toes) {
+        if (!toe.trimmed) toe.gleam = 0.75;
+      }
+    }
+
+    // Rollover transition to next 10-claw round (preserving all 3 accumulations)
+    if (state.rolloverAnim > 0) {
+      state.rolloverAnim += dt / 1.05;
+      if (state.rolloverAnim >= 0.5 && state.deepSleep) {
+        state.deepSleep = false;
+        state.trimmedCount = 0;
+        state.roundTime = 0;
+        state.roundIndex += 1;
+        for (const paw of paws) {
+          for (const toe of paw.toes) {
+            toe.trimmed = false;
+            toe.extended = false;
+            toe.extendAnim = 0;
+            toe.gleam = 0.8;
+          }
+        }
+        setupRoundAlerts();
+      }
+      if (state.rolloverAnim >= 1.0) {
+        state.rolloverAnim = 0;
+      }
+    } else if (state.deepSleep) {
+      state.afterglowTimer -= dt;
+      if (state.afterglowTimer <= 0) {
+        startNextRoundRollover();
+      }
+    }
+
+    // Breathing (~4s cycle, freezes during peek-eye alert unless being petted)
+    const stageIdx = getTargetLightingStage();
+    const breathSpeed = (Math.PI * 2) / (stageIdx >= 1 ? 4.3 : 3.8);
+    if (!state.alertActive || state.isChinRubbing) {
+      state.breathPhase += dt * breathSpeed;
+    }
+    const breathWave = Math.sin(state.breathPhase);
+
+    // Idle nose twitch
+    state.noseTimer -= dt;
+    if (state.noseTimer <= 0) {
+      state.noseTimer = rand(3.2, 6.4);
+      if (!state.alertActive) state.noseTwitch = 1.0;
+    }
+    state.noseTwitch = Math.max(0, state.noseTwitch - dt * 3.2);
+
+    // Dust motes drifting + triggering subtle ear twitches when passing near ears
+    for (const m of dustMotes) {
+      m.x += (m.vx + Math.sin(state.totalTime * m.speed + m.phase) * 7) * dt;
+      m.y += (m.vy + Math.cos(state.totalTime * 0.7 * m.speed + m.phase) * 5) * dt;
+      if (m.x < 10) m.x = W - 10;
+      if (m.x > W - 10) m.x = 10;
+      if (m.y < 10) m.y = H - 20;
+      if (m.y > H - 20) m.y = 10;
+
+      if (!state.alertActive && rng() < 0.003) {
+        if (Math.hypot(m.x - (CAT_X - 185), m.y - 165) < 55) state.earTwitchL = Math.max(state.earTwitchL, 0.75);
+        if (Math.hypot(m.x - (CAT_X + 185), m.y - 165) < 55) state.earTwitchR = Math.max(state.earTwitchR, 0.75);
+      }
+    }
+
+    // Stage 1 pretend-sleep lively micro-twitches
+    if (stageIdx === 0 && !state.alertActive && !state.deepSleep && rng() < dt * 0.55) {
+      if (rng() < 0.5) state.earTwitchL = Math.max(state.earTwitchL, 0.55);
+      else state.earTwitchR = Math.max(state.earTwitchR, 0.55);
+    }
+
+    state.earTwitchL = Math.max(0, state.earTwitchL - dt * 3.4);
+    state.earTwitchR = Math.max(0, state.earTwitchR - dt * 3.4);
+    state.tailFlick = Math.max(0, state.tailFlick - dt * 1.4);
+    state.tailPhase += dt * (1.5 + state.tailFlick * 4.5);
+    state.sighAnim = Math.max(0, state.sighAnim - dt * 0.9);
+
+    // The false blink ends with a new peek, even if the last stroke is still held.
+    if (state.blinkTimer > 0) {
+      state.blinkTimer = Math.max(0, state.blinkTimer - dt);
+      if (state.blinkTimer === 0) beginAlert('recheck', state.alertPaw);
+    }
+    const bubbleTarget = bubble.charge < 0.16 ? 0 : (10 + 28 * bubble.charge) * (1 + 0.105 * breathWave);
+    bubble.r = damp(bubble.r, bubbleTarget, 5, dt);
+
+    // Alert timer & 2.5s wordless chin-lift hint
+    if (state.alertActive) state.alertTimer += dt;
+    const wantHintLift = state.alertActive && !needsHide()
+      ? 0.2 + clamp((state.alertTimer - 2.5) * 3, 0, 1) * (0.32 + 0.16 * Math.sin((state.alertTimer - 2.5) * 3.5))
+      : 0;
+    const targetChinLift = state.isChinRubbing ? 1.0 : wantHintLift;
+    state.chinLift = damp(state.chinLift, targetChinLift, 9, dt);
+    // The hit circle and the drawn bubble must move together, including during a nuzzle.
+    headPose = getHeadPose();
+    bubble.x = headPose.hx + 8 + bubble.r * (0.84 + breathWave * 0.07);
+    bubble.y = headPose.ny + 5 + bubble.r * 0.57;
+
+    const targetEyeOpen = (state.alertActive && !state.isChinRubbing && !state.blinkTimer) ? 1.0 : 0.0;
+    state.eyeOpen = damp(state.eyeOpen, targetEyeOpen, 14, dt);
+    // When the scissors retreat, keep watching the paw being tucked away.
+    if (state.alertActive) {
+      const guardX = paws[state.alertPaw].x;
+      const focusX = needsHide() ? trimmer.bladeX : trimmer.dragging ? lerp(guardX, trimmer.bladeX, 0.68) : guardX;
+      state.gazeX = damp(state.gazeX, focusX, 20, dt);
+      state.gazeY = damp(state.gazeY, needsHide() ? trimmer.bladeY : paws[state.alertPaw].y, 20, dt);
+    }
+
+    const targetHappy = (state.isChinRubbing || state.deepSleep || state.sighAnim > 0.2 || wool.cuddle > 0.1) ? 1.0 : 0.0;
+    state.happySquint = damp(state.happySquint, targetHappy, 10, dt);
+
+    if (!state.isChinRubbing && !state.deepSleep) {
+      state.purrLevel = Math.max(0, state.purrLevel - dt * 0.42);
+    } else if (state.deepSleep) {
+      state.purrLevel = damp(state.purrLevel, 0.72, 3, dt);
+    }
+    AudioSys.setPurr(state.purrLevel, 0.5 + 0.5 * breathWave);
+
+    // Purr Propagation Chain: Throat -> Cheeks -> Ears -> Both Front Paws Goo-Paa
+    if (state.purrChainTimer >= 0) {
+      const prev = state.purrChainTimer;
+      state.purrChainTimer += dt;
+      if (prev < 0.36 && state.purrChainTimer >= 0.36) {
+        state.earTwitchL = 0.7;
+        state.earTwitchR = 0.7;
+      }
+      if (prev < 0.58 && state.purrChainTimer >= 0.58) {
+        for (const paw of paws) {
+          paw.gooPaa = 1.0;
+          for (const toe of paw.toes) {
+            if (!toe.trimmed) toe.gleam = 1.0;
+          }
+        }
+      }
+      if (state.purrChainTimer > 1.25) {
+        state.purrChainTimer = -1;
+      }
+    }
+
+    // Chin fur tufts spring physics
+    for (const tuft of chinTufts) {
+      const force = -110 * tuft.bend - 13 * tuft.bendVel;
+      tuft.bendVel += force * dt;
+      tuft.bend = clamp(tuft.bend + tuft.bendVel * dt, -22, 22);
+      const rustle = Math.sin(state.alertTimer * 4.3 - (tuft.baseX - CAT_X) * 0.022);
+      tuft.shiver = state.purrLevel * Math.sin(state.totalTime * 46 + tuft.baseX) * 1.4
+        + state.eyeOpen * rustle * (4 + 5 * Math.exp(-4 * state.alertTimer));
+    }
+
+    // Update Both Front Paws, Pads & Claws
+    for (const paw of paws) {
+      const isGuarded = state.alertActive && state.alertPaw === paw.index;
+      paw.pull = damp(paw.pull, isGuarded ? 1.0 : 0.0, 12, dt);
+      paw.curl = damp(paw.curl, isGuarded ? 1.0 : 0.0, 12, dt);
+      paw.gooPaa = Math.max(0, paw.gooPaa - dt * 1.25);
+      paw.dreamTwitch = Math.max(0, paw.dreamTwitch - dt * 2.2);
+
+      // Central palm pad viscoelastic spring
+      const palmTarget = pointer.pad === paw ? 0.84 : 0;
+      const pForce = 185 * (palmTarget - paw.palmSquish) - 15 * paw.palmSquishVel;
+      paw.palmSquishVel += pForce * dt;
+      paw.palmSquish = clamp(paw.palmSquish + paw.palmSquishVel * dt, -0.25, 1.15);
+
+      const splay = state.deepSleep ? 1 : 0;
+      const rollShift = state.rolloverAnim > 0 ? Math.sin(state.rolloverAnim * Math.PI * 2) * 18 : 0;
+      // Guarded paw pulls ~30px inward toward chest
+      paw.x = paw.baseX - paw.side * 11 * paw.pull + paw.side * 16 * splay + rollShift;
+      paw.y = paw.baseY - 28 * paw.pull + 14 * splay + breathWave * 2.2 + Math.sin(paw.dreamTwitch * Math.PI * 3) * 3;
+
+      // Pressure spreads the whole paw. Let the neighbouring toes follow
+      // the pad a fraction later, even on a very quick tap.
+      let pressure = Math.max(0, paw.palmSquish);
+      for (const toe of paw.toes) {
+        const target = pointer.pad === toe ? 0.82 : 0;
+        const tForce = 195 * (target - toe.squish) - 15.5 * toe.squishVel;
+        toe.squishVel += tForce * dt;
+        toe.squish = clamp(toe.squish + toe.squishVel * dt, -0.25, 1.2);
+        pressure = Math.max(pressure, toe.squish * 0.86);
+      }
+      paw.spreadOnPress = damp(paw.spreadOnPress, pressure, 19, dt);
+      const press = paw.spreadOnPress;
+      const spread = Math.sin(paw.gooPaa * Math.PI);
+      const fanWidth = 92 + spread * 5 + press * 13 - paw.curl * 4;
+      const fanHeight = 79 + spread * 7 + press * 9 - paw.curl * 7;
+
+      for (const toe of paw.toes) {
+        toe.gleam = Math.max(0, toe.gleam - dt * 0.85);
+
+        const targetExt = (toe.extended && !toe.trimmed) ? 1.0 : 0.0;
+        toe.extendAnim = damp(toe.extendAnim, targetExt, toe.extended ? 13 : 9, dt);
+
+        const norm = toe.toeIndex - 2;
+        toe.angle = toe.baseAngle + norm * (spread * 0.07 + press * 0.09 - paw.curl * 0.045);
+        const ux = Math.cos(toe.angle), uy = Math.sin(toe.angle);
+        toe.padX = paw.x + ux * fanWidth;
+        toe.padY = paw.y + 24 + uy * fanHeight;
+        toe.toeTipX = toe.padX + ux * 30;
+        toe.toeTipY = toe.padY + uy * 30;
+
+        // Use the same rotation, handedness and scale as the drawn hook.
+        toe.clawBaseX = toe.toeTipX - ux * 5;
+        toe.clawBaseY = toe.toeTipY - uy * 5;
+        toe.clawScale = toe.extendAnim * (1 - paw.curl * 0.35);
+        toe.clawAngle = toe.angle + (1 - toe.clawScale) * toe.curveSign * 0.42;
+        const c = Math.cos(toe.clawAngle) * CLAW_SIZE, s = Math.sin(toe.clawAngle) * CLAW_SIZE;
+        const bend = CLAW_END.y * toe.curveSign;
+        toe.clawTipX = toe.clawBaseX + (c * CLAW_END.x - s * bend) * toe.clawScale;
+        toe.clawTipY = toe.clawBaseY + (s * CLAW_END.x + c * bend) * toe.clawScale;
+      }
+    }
+
+    // Update Trimmer Movement, Peek-Eye Trigger, Alignment & 2-3 Frame Bite Hold
+    if (trimmer.biteFrames > 0 && trimmer.biteToe) {
+      trimmer.biteFrames -= dt * 60;
+      const bt = trimmer.biteToe;
+      trimmer.bladeX = bt.clawTipX;
+      trimmer.bladeY = bt.clawTipY;
+      trimmer.jawOpen = -0.07;
+      trimmer.shakeX = (rng() - 0.5) * 3.8;
+      trimmer.shakeY = (rng() - 0.5) * 3.8;
+      trimmer.x = trimmer.bladeX - Math.cos(trimmer.angle) * PIVOT_DISTANCE;
+      trimmer.y = trimmer.bladeY - Math.sin(trimmer.angle) * PIVOT_DISTANCE;
+
+      if (trimmer.biteFrames <= 0) {
+        trimmer.biteFrames = 0;
+        trimmer.shakeX = 0;
+        trimmer.shakeY = 0;
+        performClawSnip(bt);
+        trimmer.biteToe = null;
+      }
+    } else if (trimmer.dragging && pointer.active) {
+      const { offX, offY } = computeDragOffset(pointer.x, pointer.y);
+      const targetBX = pointer.x + offX;
+      const targetBY = pointer.y + offY;
+      trimmer.bladeX = damp(trimmer.bladeX, targetBX, 28, dt);
+      trimmer.bladeY = damp(trimmer.bladeY, targetBY, 28, dt);
+
+      // Find nearest extended, untrimmed claw
+      let nearest = null;
+      let nearestDist = Infinity;
+      for (const paw of paws) {
+        for (const toe of paw.toes) {
+          if (toe.extended && !toe.trimmed && toe.extendAnim > 0.55) {
+            const d = Math.hypot(trimmer.bladeX - toe.clawTipX, trimmer.bladeY - toe.clawTipY);
+            if (d < nearestDist) {
+              nearestDist = d;
+              nearest = toe;
+            }
+          }
+        }
+      }
+
+      if (nearest) checkApproach(nearest, nearestDist);
+      if (bubble.r >= 8 && Math.hypot(trimmer.bladeX - bubble.x, trimmer.bladeY - bubble.y) <= bubble.r + 4) {
+        popBreath(trimmer.bladeX);
+      }
+
+      const baseAng = Math.atan2(trimmer.bladeY - pointer.y, trimmer.bladeX - pointer.x);
+      let desiredAng = baseAng;
+      let desiredOpen = 0.14;
+
+      const canTarget = nearest && !state.alertActive;
+      if (canTarget && nearestDist < 135) {
+        trimmer.targetToe = nearest;
+        // Align perpendicular to the claw tip for natural cutting posture
+        let cutAng = nearest.clawAngle + (nearest.pawIndex === 0 ? 1.15 : -1.15);
+        while (cutAng - baseAng > Math.PI) cutAng -= Math.PI * 2;
+        while (cutAng - baseAng < -Math.PI) cutAng += Math.PI * 2;
+        const blend = clamp(1 - (nearestDist - 35) / 100, 0, 1);
+        desiredAng = lerp(baseAng, cutAng, blend * 0.75);
+        desiredOpen = lerp(0.16, 0.44, blend);
+
+        // Engage snip within 38px radius
+        if (nearestDist <= 38 && !state.alertActive) {
+          trimmer.biteToe = nearest;
+          trimmer.biteFrames = 2.8; // ~2-3 frames of crisp engagement hold + micro-vibration
+          trimmer.jawOpen = -0.06;
+        }
+      } else {
+        trimmer.targetToe = null;
+      }
+
+      trimmer.angle = damp(trimmer.angle, desiredAng, 18, dt);
+      trimmer.jawOpen = damp(trimmer.jawOpen, desiredOpen, 20, dt);
+      trimmer.x = trimmer.bladeX - Math.cos(trimmer.angle) * PIVOT_DISTANCE;
+      trimmer.y = trimmer.bladeY - Math.sin(trimmer.angle) * PIVOT_DISTANCE;
+    } else {
+      // Smoothly glide back to cushion home spot ("sa~")
+      trimmer.targetToe = null;
+      const hideX = trimmer.hidden ? 68 : state.alertActive ? TRIMMER_HOME.x - 24 : TRIMMER_HOME.x;
+      const hideY = trimmer.hidden ? 524 : state.alertActive ? TRIMMER_HOME.y + 12 : TRIMMER_HOME.y;
+      const speed = trimmer.quickHide ? 19 : 11;
+      trimmer.x = damp(trimmer.x, hideX, speed, dt);
+      trimmer.y = damp(trimmer.y, hideY, speed, dt);
+      trimmer.angle = damp(trimmer.angle, trimmer.hidden ? -1.55 : TRIMMER_HOME.angle, speed, dt);
+      trimmer.jawOpen = damp(trimmer.jawOpen, 0.05, 14, dt);
+      trimmer.bladeX = trimmer.x + Math.cos(trimmer.angle) * PIVOT_DISTANCE;
+      trimmer.bladeY = trimmer.y + Math.sin(trimmer.angle) * PIVOT_DISTANCE;
+      if (Math.hypot(trimmer.x - hideX, trimmer.y - hideY) < 3) {
+        trimmer.quickHide = false;
+      }
+    }
+
+    // Update Flying Crescent Tips -> Landing in Saucer -> Billiard Jostle + Sofa Ripple + Fluff Jiggle
+    for (let i = flyingTips.length - 1; i >= 0; i--) {
+      const ft = flyingTips[i];
+      ft.t += dt / ft.dur;
+      ft.rot += ft.vrot * dt;
+      if (ft.t >= 1) {
+        flyingTips.splice(i, 1);
+
+        // Billiard collision impulse on nearby accumulated saucer tips
+        for (const st of saucerTips) {
+          const dx = st.x - ft.tx;
+          const dy = st.y - ft.ty;
+          const d = Math.hypot(dx, dy);
+          if (d < 46) {
+            const nx = d > 0.5 ? dx / d : Math.cos(rand(0, 6.28));
+            const ny = d > 0.5 ? dy / d : Math.sin(rand(0, 6.28));
+            const push = (1 - d / 46) * 115;
+            st.vx += nx * push;
+            st.vy += ny * push;
+            st.vrot += rand(-7, 7);
+            st.hop = Math.max(st.hop, (1 - d / 46) * 6);
+            st.glint = Math.max(st.glint, 0.85);
+          }
+        }
+
+        saucerTips.push({
+          x: ft.tx,
+          y: ft.ty,
+          placement: ft.placement,
+          vx: rand(-35, 35),
+          vy: rand(-35, 35),
+          rot: ft.rot,
+          vrot: rand(-4, 4),
+          curveSign: ft.curveSign,
+          hop: 6.5,
+          glint: 1.0
+        });
+        while (saucerTips.length > SAUCER.capacity) {
+          saucerTips.shift();
+        }
+        saucerTips.forEach((st, index) => {
+          st.rest = pileSpot(index, saucerTips.length, st.placement);
+        });
+
+        AudioSys.playSaucerChime(saucerTips.length);
+        ringBowl(ft.softened);
+
+        // Sofa fabric ripple -> jiggles all fluff balls in bottom-left hollow in unison
+        state.seatRipple = 1.0;
+        state.seatRippleRadius = SAUCER.r * 0.8;
+        for (const fb of fluffBalls) {
+          fb.vy -= rand(55, 95);
+          fb.vx += rand(-28, 28);
+          fb.squish = 0.32;
+        }
+      } else {
+        const u = ft.t;
+        ft.x = lerp(ft.sx, ft.tx, u);
+        ft.y = lerp(ft.sy, ft.ty, u) - Math.sin(u * Math.PI) * ft.arcH;
+      }
+    }
+
+    // Let the impact bounce the pieces, then settle them back in overlapping layers.
+    const drag = Math.exp(-13 * dt);
+    for (const st of saucerTips) {
+      st.vx = (st.vx + (st.rest.x - st.x) * 110 * dt) * drag;
+      st.vy = (st.vy + (st.rest.y - st.y) * 110 * dt) * drag;
+      st.x += st.vx * dt;
+      st.y += st.vy * dt;
+      st.rot += st.vrot * dt;
+      st.vrot *= Math.exp(-5.5 * dt);
+      st.hop = Math.max(0, st.hop - dt * 22);
+      st.glint = Math.max(0, st.glint - dt * 1.4);
+    }
+
+    if (state.seatRipple > 0) {
+      state.seatRipple = Math.max(0, state.seatRipple - dt * 1.35);
+      state.seatRippleRadius += dt * 760;
+    }
+
+    // Update Drifting Fluff Wisps -> Hollow Arrival -> Merge Every 4 Wisps
+    for (let i = fluffWisps.length - 1; i >= 0; i--) {
+      const w = fluffWisps[i];
+      w.t += dt / w.dur;
+      w.rot += dt * 2.4;
+      if (w.t >= 1) {
+        fluffWisps.splice(i, 1);
+        hollowWisps.push({ x: w.tx, y: w.ty, r: w.r, phase: rand(0, 6.28) });
+        if (hollowWisps.length >= 4) {
+          mergeFourHollowWisps();
+        }
+      } else {
+        const u = w.t;
+        const inv = 1 - u;
+        w.x = inv * inv * w.sx + 2 * inv * u * w.ctrlX + u * u * w.tx;
+        w.y = inv * inv * w.sy + 2 * inv * u * w.ctrlY + u * u * w.ty;
+      }
+    }
+
+    // Update Fluff Balls in Seam Hollow (Gravity, Breathing Breeze, Soft Stacking)
+    const breeze = Math.cos(state.breathPhase) * 9;
+    for (let i = 0; i < fluffBalls.length; i++) {
+      const fb = fluffBalls[i];
+      fb.r = damp(fb.r, fb.targetR, 10, dt);
+      fb.squish = Math.max(0, fb.squish - dt * 2.6);
+      fb.vy += 390 * dt;
+      fb.vx += (breeze - (fb.x - HOLLOW.x) * 1.1) * dt;
+      fb.x += fb.vx * dt;
+      fb.y += fb.vy * dt;
+      fb.rot += fb.vx * 0.012 * dt;
+      fb.vx *= Math.exp(-3.4 * dt);
+
+      const relX = clamp((fb.x - HOLLOW.x) / (HOLLOW.rx - 12), -1, 1);
+      const floorY = HOLLOW.y + 18 - relX * relX * 14 - fb.r * 0.45;
+      if (fb.y > floorY) {
+        fb.y = floorY;
+        if (fb.vy > 35) fb.squish = Math.min(0.35, fb.vy / 520);
+        fb.vy *= -0.36;
+      }
+      if (fb.x < HOLLOW.x - HOLLOW.rx + fb.r) {
+        fb.x = HOLLOW.x - HOLLOW.rx + fb.r;
+        fb.vx *= -0.45;
+      }
+      if (fb.x > HOLLOW.x + HOLLOW.rx - fb.r) {
+        fb.x = HOLLOW.x + HOLLOW.rx - fb.r;
+        fb.vx *= -0.45;
+      }
+
+      for (let j = i + 1; j < fluffBalls.length; j++) {
+        const b = fluffBalls[j];
+        const dx = b.x - fb.x;
+        const dy = b.y - fb.y;
+        const minDist = (fb.r + b.r) * 0.86;
+        const d2 = dx * dx + dy * dy;
+        if (d2 > 0.01 && d2 < minDist * minDist) {
+          const d = Math.sqrt(d2);
+          const push = (minDist - d) * 0.5;
+          const nx = dx / d;
+          const ny = dy / d;
+          fb.x -= nx * push;
+          fb.y -= ny * push;
+          b.x += nx * push;
+          b.y += ny * push;
+          const relVx = b.vx - fb.vx;
+          const relVy = b.vy - fb.vy;
+          const sep = relVx * nx + relVy * ny;
+          if (sep < 0) {
+            fb.vx += nx * sep * 0.4;
+            fb.vy += ny * sep * 0.4;
+            b.vx -= nx * sep * 0.4;
+            b.vy -= ny * sep * 0.4;
+          }
+        }
+      }
+    }
+
+    // Update Sleep Bubbles
+    for (let i = sleepBubbles.length - 1; i >= 0; i--) {
+      const b = sleepBubbles[i];
+      b.r = damp(b.r, b.targetR, 3.5, dt);
+      b.wobble += dt * 2.2;
+      b.x += (b.vx + Math.sin(b.wobble) * 14) * dt;
+      b.y += b.vy * dt;
+      if (b.y < 32) {
+        sleepBubbles.splice(i, 1);
+      }
+    }
+
+    // Update Mini Yarn Balls rolling out to saucer rim
+    for (const yb of yarnBalls) {
+      if (yb.t < 1) {
+        yb.t = Math.min(1, yb.t + dt / yb.dur);
+        const ease = 1 - Math.pow(1 - yb.t, 3);
+        const cx = lerp(yb.sx, yb.tx, 0.35) - 65;
+        const cy = lerp(yb.sy, yb.ty, 0.55) + 35;
+        const inv = 1 - ease;
+        yb.x = inv * inv * yb.sx + 2 * inv * ease * cx + ease * ease * yb.tx;
+        yb.y = inv * inv * yb.sy + 2 * inv * ease * cy + ease * ease * yb.ty;
+        yb.rot = ease * Math.PI * 4.5;
+        if (yb.t >= 1) yb.bounce = 1.0;
+      } else if (yb.bounce > 0) {
+        yb.bounce = Math.max(0, yb.bounce - dt * 3.2);
+      }
+    }
+
+    // Purr Rings & Sparkles
+    for (let i = purrWaves.length - 1; i >= 0; i--) {
+      const pw = purrWaves[i];
+      pw.r += dt * 135;
+      pw.alpha -= dt * 0.85;
+      if (pw.alpha <= 0) purrWaves.splice(i, 1);
+    }
+    for (let i = sparkles.length - 1; i >= 0; i--) {
+      const sp = sparkles[i];
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.vy += 65 * dt;
+      sp.life -= dt;
+      if (sp.life <= 0) sparkles.splice(i, 1);
+    }
+  }
+
+  // ---------------- Canvas 2D Drawing Routines ----------------
+  function drawFluffHollow() {
+    const { x, y, rx } = HOLLOW;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.lineCap = 'round';
+    // One shallow crease follows the floor of the soft pile. Leave the seat
+    // colour and weave visible all the way through the depression.
+    const seam = (offset, width, color, strength) => {
+      const fade = ctx.createLinearGradient(-rx, 0, rx, 0);
+      fade.addColorStop(0, rgbStr(color, 0));
+      fade.addColorStop(0.24, rgbStr(color, strength));
+      fade.addColorStop(0.74, rgbStr(color, strength * 0.8));
+      fade.addColorStop(1, rgbStr(color, 0));
+      ctx.strokeStyle = fade;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      ctx.moveTo(-rx, offset - 7);
+      ctx.bezierCurveTo(-46, offset + 27, 49, offset + 26, rx, offset - 8);
+      ctx.stroke();
+    };
+    seam(-3, 18, curLight.sofaDark, 0.17);
+    seam(0, 4, curLight.sofaDark, 0.53);
+    seam(4, 6, [252, 247, 211], 0.23);
+    ctx.setLineDash([6, 7]);
+    seam(11, 1.8, [255, 244, 209], 0.46);
+    ctx.setLineDash([]);
+
+    // A few loose strands of down, flatter and finer than the bouncing puffs.
+    for (const [dx, dy, size, tilt] of [[-67, 4, 0.57, 0.24], [-29, 7, 0.94, 0.1],
+        [-7, 10, 0.64, -0.25], [42, 8, 0.65, -0.27], [69, -2, 0.4, -0.54]]) {
+      ctx.save();
+      ctx.translate(dx, dy);
+      ctx.rotate(tilt);
+      ctx.scale(size, size);
+      softOval(0, -1, 27, 10, [255, 254, 233], 0.66);
+      ctx.beginPath();
+      ctx.moveTo(-23, -8);
+      ctx.bezierCurveTo(-14, -6, -12, 9, 12, 2);
+      ctx.moveTo(-14, -7);
+      ctx.bezierCurveTo(-4, 7, 8, 4, 24, -7);
+      ctx.moveTo(-9, 3);
+      ctx.quadraticCurveTo(0, 8, 10, 6);
+      ctx.moveTo(-4, 2);
+      ctx.bezierCurveTo(11, 2, 6, -13, 16, -10);
+      ctx.strokeStyle = 'rgba(255, 253, 239, 0.86)';
+      ctx.lineWidth = 1.9;
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function drawBlanket() {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    // The plaid, stitched border and knotted fringe share the same rolling hem.
+    const edge = x => 714 - x * 0.49 + 8 * Math.sin((x - 20) * 0.068);
+    const stripe = (rise, fold, color, width) => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      for (let x = -20; x <= 196; x += 3) {
+        const y = lerp(711 - x * 0.11, edge(x), fold) - rise;
+        if (x === -20) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    };
+    // Turn the top of the throw over the backrest and gather it at the seat.
+    ctx.beginPath();
+    ctx.moveTo(-35, 250);
+    ctx.bezierCurveTo(6, 247, 4, 199, 54, 196);
+    ctx.bezierCurveTo(78, 195, 99, 182, 130, 191);
+    ctx.bezierCurveTo(186, 207, 192, 319, 177, 402);
+    ctx.bezierCurveTo(163, 472, 121, 505, 139, 571);
+    ctx.quadraticCurveTo(152, 613, 143, edge(143));
+    for (let x = 143; x >= -35; x -= 2) ctx.lineTo(x, edge(x));
+    ctx.closePath();
+    ctx.save();
+    ctx.translate(11, 11);
+    ctx.fillStyle = 'rgba(49, 40, 33, 0.15)';
+    ctx.fill();
+    ctx.restore();
+
+    const fabric = ctx.createLinearGradient(0, 190, 0, 708);
+    fabric.addColorStop(0, rgbStr(curLight.blanket));
+    fabric.addColorStop(0.64, rgbStr(curLight.blanketShade));
+    fabric.addColorStop(0.83, rgbStr(curLight.blanket));
+    fabric.addColorStop(1, rgbStr(curLight.blanketShade));
+    ctx.fillStyle = fabric;
+    ctx.fill();
+    ctx.save();
+    ctx.clip();
+    const cream = 'rgba(255, 235, 196, 0.74)';
+    const yarn = 'rgba(255, 225, 184, 0.42)';
+    const wine = 'rgba(123, 43, 49, 0.17)';
+    for (let row = 0; row < 5; row++) {
+      const rise = 114 + row * 93, fold = 0.87 - row * 0.14;
+      stripe(rise, fold, wine, 24);
+      stripe(rise + 12, fold, yarn, 6);
+      stripe(rise + 22, fold, yarn, 2);
+    }
+    for (let col = -1; col <= 2; col++) {
+      const x = 37 + col * 86;
+      for (const [dx, width, color] of [[0, 22, wine], [11, 5, yarn], [20, 2, yarn]]) {
+        const xx = x + dx;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.beginPath();
+        ctx.moveTo(xx - 18, 175);
+        ctx.bezierCurveTo(xx + 56, 244, xx + 28, 398, xx - 3, 482);
+        ctx.bezierCurveTo(xx - 31, 559, xx + 14, 584, xx, 735);
+        ctx.stroke();
+      }
+    }
+    stripe(55, 1, fabric, 50);
+    stripe(69, 1, cream, 5);
+    stripe(50, 1, cream, 17);
+    stripe(32, 1, cream, 3);
+    stripe(4, 1, 'rgba(104, 40, 34, 0.3)', 8);
+    ctx.setLineDash([4, 6]);
+    stripe(12, 1, cream, 2.5);
+    ctx.setLineDash([]);
+
+    // Broad folds run across the woven check in one continuous sheet.
+    for (const [x, width] of [[-26, 52], [58, 57], [134, 47]]) {
+      ctx.save();
+      ctx.translate(x, 0);
+      const fold = ctx.createLinearGradient(-width * 0.9, 0, width, 0);
+      fold.addColorStop(0, 'rgba(255, 219, 185, 0)');
+      fold.addColorStop(0.27, 'rgba(255, 217, 180, 0.26)');
+      fold.addColorStop(0.53, 'rgba(117, 46, 33, 0.23)');
+      fold.addColorStop(1, 'rgba(117, 46, 33, 0)');
+      ctx.fillStyle = fold;
+      ctx.beginPath();
+      ctx.moveTo(-18, 189);
+      ctx.bezierCurveTo(-12, 281, -42, 370, -width, 460);
+      ctx.quadraticCurveTo(-width - 20, 535, -22, 738);
+      ctx.lineTo(38, 738);
+      ctx.bezierCurveTo(15, 502, width, 543, width, 343);
+      ctx.quadraticCurveTo(width, 244, -18, 189);
+      ctx.fill();
+      ctx.restore();
+    }
+    softOval(76, 211, 114, 56, [255, 217, 176], 0.45);
+    ctx.restore();
+
+    for (let x = 7; x <= 142; x += 16) {
+      ctx.save();
+      ctx.translate(x, edge(x) - 4);
+      ctx.rotate(-0.13 + 0.15 * Math.sin(x));
+      const len = 23 + Math.sin(x * 0.16) * 4;
+      for (let strand = -1; strand <= 1; strand++) {
+        ctx.beginPath();
+        ctx.moveTo(strand * 1.7, 0);
+        ctx.quadraticCurveTo(-2 + strand, 12, strand * 4, len - Math.abs(strand) * 2);
+        ctx.strokeStyle = strand === 1 ? '#DCA678' : '#FFE1AE';
+        ctx.lineWidth = 4;
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#FFF0CB';
+      ctx.beginPath();
+      ctx.ellipse(0, 6, 5, 3, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  // The loose end of the same checked throw folds back towards the sofa arm.
+  function drawCover() {
+    const f = throwEdge.open;
+    if (f > 0.995) return;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, (1 - f) * 5);
+    ctx.translate(107, 525);
+    ctx.scale(1 - f * 0.9, 1 - f * 0.72);
+    ctx.transform(1, -0.38 * f, -0.13 * f, 1, 0, 0);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const hem = x => 343 - 0.00094 * (x - 333) ** 2 + Math.sin(x / 21) * 7;
+    ctx.beginPath();
+    ctx.moveTo(-32, -83);
+    ctx.bezierCurveTo(70, -2, 131, -21, 287, 15);
+    ctx.bezierCurveTo(467, 46, 482, 93, 481, 203);
+    ctx.quadraticCurveTo(478, 257, 496, hem(496));
+    for (let x = 496; x > 185; x -= 3) ctx.lineTo(x, hem(x));
+    ctx.bezierCurveTo(217, 252, 188, 160, 182, 111);
+    ctx.bezierCurveTo(163, 32, 22, 97, -31, 33);
+    ctx.closePath();
+    ctx.save();
+    ctx.translate(9, 11);
+    ctx.fillStyle = 'rgba(49,33,38,.27)';
+    ctx.fill();
+    ctx.restore();
+    const cloth = ctx.createLinearGradient(245, 18, 334, 344);
+    cloth.addColorStop(0, rgbStr(curLight.blanketShade));
+    cloth.addColorStop(0.25, rgbStr(curLight.blanket));
+    cloth.addColorStop(0.73, rgbStr(curLight.blanket));
+    cloth.addColorStop(1, rgbStr(curLight.blanketShade));
+    ctx.fillStyle = cloth;
+    ctx.fill();
+    ctx.save();
+    ctx.clip();
+    const cream = 'rgba(255,237,198,.76)';
+    function crossThread(y, width, color) {
+      ctx.beginPath();
+      for (let x = -40; x < 511; x += 4) {
+        const rise = lerp(x * 0.35 - 88, hem(x) - 340, clamp(y / 313, 0, 1));
+        ctx.lineTo(x, y + rise);
+      }
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.stroke();
+    }
+    for (const [off, width, color] of [[0,23,'rgba(114,42,51,.17)'], [11,5,'rgba(255,229,184,.48)'], [20,2,cream]]) {
+      for (let i = 0; i < 4; i++) crossThread(5 + 72 * i + off, width, color);
+      ctx.lineWidth = width;
+      ctx.strokeStyle = color;
+      for (let i = 0; i < 6; i++) {
+        const x = i * 82 - 39 + off;
+        ctx.beginPath();
+        ctx.moveTo(x, -103);
+        ctx.bezierCurveTo(x + 41, 71, x + 121, 120, x + 75, 383);
+        ctx.stroke();
+      }
+    }
+    crossThread(290, 60, cloth);
+    for (const [y, width] of [[269, 4], [286, 17], [305, 4]]) crossThread(y, width, cream);
+    ctx.setLineDash([4, 6]);
+    crossThread(329, 2.5, cream);
+    ctx.setLineDash([]);
+    for (const x of [194, 276, 386, 466]) {
+      const fold = ctx.createLinearGradient(x - 54, 71, x + 37, 62);
+      fold.addColorStop(0, 'rgba(255,220,177,0)');
+      fold.addColorStop(0.27, 'rgba(255,226,182,.3)');
+      fold.addColorStop(0.59, 'rgba(96,44,48,.21)');
+      fold.addColorStop(1, 'rgba(96,44,48,0)');
+      ctx.fillStyle = fold;
+      ctx.fillRect(x - 80, -100, 184, 480);
+    }
+    softOval(323, 85, 172, 84, [255,225,185], 0.4);
+    ctx.restore();
+    for (let x = 196; x <= 492; x += 17) {
+      const y = hem(x) - 4;
+      ctx.strokeStyle = '#FFE3AD';
+      ctx.lineWidth = 4;
+      for (const d of [-1,0,1]) {
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.quadraticCurveTo(x + d, y + 13, x + 4 * d + 3, y + 23 + Math.cos(x) * 3);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#FFF0CD';
+      ctx.beginPath();
+      ctx.ellipse(x, y + 6, 5, 3, 0, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // The window stays in the room across naps. Each quiet round brings a new visitor.
+  function drawNeighbor(x, y, scale, index) {
+    const palette = [
+      ['#42506A', '#FAF0DA'], ['#D99051', '#FFEDCA'], ['#807787', '#F4DDC2'],
+      ['#654D45', '#D8BC92'], ['#C8B29C', '#FFF7E5']
+    ];
+    const [fur, bib] = palette[index % palette.length];
+    const arrival = index === state.neighbors - 1 ? state.welcome : 0;
+    const jump = Math.sin(state.startled * Math.PI) * 10;
+    const bob = Math.sin(state.totalTime * 1.6 + index * 4) * 1.6;
+    ctx.save();
+    ctx.translate(x, y + Math.pow(clamp((arrival - 0.48) / 0.27, 0, 1), 2) * 106);
+    ctx.scale(scale, scale);
+    ctx.translate(0, bob - jump);
+    ctx.rotate(Math.sin(index * 3 + state.totalTime * 0.9) * 0.06 - 0.08);
+    ctx.fillStyle = fur;
+    ctx.beginPath();
+    ctx.ellipse(0, 39, 30, 35, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = bib;
+    ctx.beginPath();
+    ctx.ellipse(-4, 37, 19, 24, 0, 0, Math.PI * 2);
+    ctx.fill();
+    for (const s of [-1, 1]) {
+      ctx.save();
+      ctx.scale(s, 1);
+      ctx.fillStyle = fur;
+      ctx.beginPath();
+      ctx.moveTo(3, -18);
+      ctx.quadraticCurveTo(19, -35, 28, -36);
+      ctx.quadraticCurveTo(33, -30, 31, 0);
+      ctx.fill();
+      ctx.fillStyle = '#F3AC9A';
+      ctx.beginPath();
+      ctx.moveTo(12, -17);
+      ctx.lineTo(26, -29);
+      ctx.lineTo(28, -7);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.fillStyle = fur;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 34, 24, 0, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.fillStyle = bib;
+    ctx.beginPath();
+    ctx.ellipse(-3, 11, 19, 12, 0, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.fillStyle = '#B77065';
+    ctx.beginPath();
+    ctx.ellipse(-4, 8, 3.8, 2.6, 0, 0, 2 * Math.PI);
+    ctx.fill();
+    for (const s of [-1, 1]) {
+      const ex = s * 14 - 3;
+      if (state.isChinRubbing || state.sighAnim > 0.1 || wool.cuddle > 0.2) {
+        ctx.lineWidth = 2.8;
+        ctx.strokeStyle = index % palette.length === 0 ? '#FFE5AE' : '#47352B';
+        ctx.beginPath();
+        ctx.moveTo(ex - 5, 1);
+        ctx.quadraticCurveTo(ex, -5, ex + 5, 1);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = '#FFDF83';
+        ctx.beginPath();
+        ctx.ellipse(ex, 0, 5.8, 5.8 + jump * 0.16, 0, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.fillStyle = '#302B39';
+        ctx.beginPath();
+        ctx.ellipse(ex - 1, 1, 3.5, 4.6, 0, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(ex - 3.5, -2.4, 2.4, 2.4);
+      }
+      ctx.strokeStyle = 'rgba(255,250,226,.86)';
+      ctx.lineWidth = 1.4;
+      for (const d of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(s * 20, 10 + d * 2);
+        ctx.lineTo(s * 40, 10 + d * 6);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+    if (arrival > 0 && arrival < 0.65) {
+      drawGlint(x + 35 * scale, y - 29 * scale, 9 * Math.sin(Math.PI * arrival / 0.65));
+    }
+  }
+
+  function drawWindow() {
+    const night = curLight.lampGlow;
+    const mix = (day, dark) => rgbStr(day.map((v, i) => lerp(v, dark[i], night)));
+    ctx.save();
+    ctx.translate(945, 0);
+    ctx.fillStyle = 'rgba(76,51,46,.15)';
+    ctx.fillRect(-17, 0, 366, 164);
+    ctx.fillStyle = mix([213,161,112], [98,73,78]);
+    ctx.fillRect(-15, 0, 354, 148);
+    ctx.fillStyle = mix([252,225,186], [169,124,96]);
+    ctx.fillRect(-11, 0, 346, 142);
+    ctx.fillStyle = mix([182,132,97], [69,55,66]);
+    ctx.fillRect(-4, 0, 332, 137);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, 324, 137);
+    ctx.clip();
+    const sky = ctx.createLinearGradient(0, 0, 0, 137);
+    sky.addColorStop(0, mix([150,204,222], [33,43,88]));
+    sky.addColorStop(1, mix([255,238,204], [149,119,161]));
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, 324, 137);
+    ctx.globalAlpha = 1 - night;
+    ctx.fillStyle = 'rgba(255,255,245,.78)';
+    for (const [x,y,s] of [[43,43,1], [229,68,0.68]]) {
+      ctx.beginPath();
+      ctx.ellipse(x,y,53*s,7*s,0,0,Math.PI*2);
+      ctx.ellipse(x+2,y-5*s,22*s,14*s,0,0,Math.PI*2);
+      ctx.ellipse(x+22*s,y-2*s,17*s,10*s,0,0,Math.PI*2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = night;
+    ctx.fillStyle = '#FFF5C4';
+    for (let i = 0; i < 18; i++) {
+      ctx.beginPath();
+      ctx.arc((i * 71 + 35) % 322, (i * 43 + 26) % 85, 1.1 + 0.6 * Math.cos(state.totalTime * 2 + i), 0, 2 * Math.PI);
+      ctx.fill();
+    }
+    softOval(269, 36, 48, 48, [255,234,160], 0.33);
+    ctx.beginPath();
+    ctx.arc(269, 36, 18, -1.54, 0.24, true);
+    ctx.bezierCurveTo(270, 45, 259, 29, 269, 18);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    for (let i = 0; i < 8; i++) {
+      const x = 9 + i * 46, y = 88 + Math.sin(i * 13.8) * 12;
+      ctx.fillStyle = mix([201,168,137], [65,65,100]);
+      ctx.fillRect(x - 22, y + 6, 44, 62);
+      ctx.fillRect(x + 9, y - 11, 7, 20);
+      ctx.fillStyle = mix([149,115,106], [43,48,81]);
+      ctx.beginPath();
+      ctx.moveTo(x - 27, y + 9);
+      ctx.lineTo(x, y - 8);
+      ctx.lineTo(x + 27, y + 9);
+      ctx.fill();
+      ctx.fillStyle = mix([247,226,193], [255,208,135]);
+      for (const d of [-1, 1]) ctx.fillRect(x + 9 * d - 3, y + 16, 7, 11);
+    }
+    ctx.fillStyle = mix([111,160,133], [44,65,83]);
+    for (let i = 0; i < 15; i++) {
+      ctx.beginPath();
+      ctx.arc(i * 24, 141 + 12 * Math.sin(i), 25 + 5 * Math.cos(2 * i), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Fill the sill in two staggered rows, bringing the latest arrivals to the front.
+    const count = state.neighbors;
+    for (let i = Math.max(0, count - 12); i < count; i++) {
+      const slot = count - i - 1;
+      const row = slot >= 6 ? 1 : 0;
+      const n = Math.min(6, count - row * 6);
+      const s = Math.min(1.12, 4.4 / n) * (row ? 0.85 : 1);
+      const x = 162 + ((n - 1) * 0.5 - slot % 6) * 71 * s;
+      drawNeighbor(x, 136 - s * 35 - row * 47, s, i);
+    }
+    ctx.fillStyle = 'rgba(255,255,255,.13)';
+    for (const x of [28, 58, 212]) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x + (x === 58 ? 9 : 24), 0);
+      ctx.lineTo(x - 54, 137);
+      ctx.lineTo(x - 79, 137);
+      ctx.fill();
+    }
+    ctx.restore();
+    ctx.fillStyle = mix([190,137,90], [96,67,65]);
+    ctx.fillRect(-25, 140, 374, 16);
+    ctx.fillStyle = mix([255,229,186], [188,137,100]);
+    ctx.fillRect(-25, 137, 374, 9);
+    ctx.restore();
+  }
+
+  function drawRoomAndSofa() {
+    // 1. Cozy Room Wall (~22% top band)
+    const wallGrad = ctx.createLinearGradient(0, 0, 0, 310);
+    wallGrad.addColorStop(0, rgbStr(curLight.wallTop));
+    wallGrad.addColorStop(1, rgbStr(curLight.wallBot));
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle dado wall trim line
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, 142);
+    ctx.lineTo(W, 142);
+    ctx.stroke();
+
+    drawWindow();
+
+    // 2. Large Plush Sofa (~78% of screen: Backrest, 2 Seat Cushions, Right Armrest)
+    // Backrest shadow on wall
+    ctx.fillStyle = 'rgba(20, 24, 32, 0.16)';
+    ctx.beginPath();
+    ctx.moveTo(28, 560);
+    ctx.lineTo(28, 205);
+    ctx.quadraticCurveTo(683, 108, 1295, 215);
+    ctx.lineTo(1310, 560);
+    ctx.closePath();
+    ctx.fill();
+
+    // Sofa Backrest
+    const backGrad = ctx.createLinearGradient(0, 145, 0, 585);
+    backGrad.addColorStop(0, rgbStr(curLight.sofaSeat));
+    backGrad.addColorStop(0.65, rgbStr(curLight.sofaBack));
+    backGrad.addColorStop(1, rgbStr(curLight.sofaDark));
+    ctx.fillStyle = backGrad;
+    ctx.beginPath();
+    ctx.moveTo(18, 585);
+    ctx.lineTo(26, 218);
+    ctx.quadraticCurveTo(683, 118, 1285, 224);
+    ctx.lineTo(1305, 585);
+    ctx.closePath();
+    ctx.fill();
+
+    // Backrest top piping seam
+    ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(30, 222);
+    ctx.quadraticCurveTo(683, 123, 1282, 228);
+    ctx.stroke();
+
+    // 5 Covered Tuft Buttons + Radial Diamond Pleats on Backrest
+    for (const btn of TUFT_BUTTONS) {
+      ctx.strokeStyle = rgbStr(curLight.sofaDark, 0.55);
+      ctx.lineWidth = 2.2;
+      const dirs = [[-36, -24], [36, -24], [-38, 26], [38, 26]];
+      for (const [dx, dy] of dirs) {
+        ctx.beginPath();
+        ctx.moveTo(btn.x, btn.y);
+        ctx.quadraticCurveTo(btn.x + dx * 0.5, btn.y + dy * 0.7, btn.x + dx, btn.y + dy);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.beginPath();
+      ctx.arc(btn.x + 2, btn.y + 3, 12, 0, Math.PI * 2);
+      ctx.fill();
+
+      const bGrad = ctx.createRadialGradient(btn.x - 3, btn.y - 4, 2, btn.x, btn.y, 12);
+      bGrad.addColorStop(0, rgbStr(curLight.sofaSeat));
+      bGrad.addColorStop(1, rgbStr(curLight.sofaDark));
+      ctx.fillStyle = bGrad;
+      ctx.beginPath();
+      ctx.arc(btn.x, btn.y, 11.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.24)';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    }
+
+    // Two Large Seat Cushions (Left & Right)
+    const seatGrad = ctx.createLinearGradient(0, 540, 0, H);
+    seatGrad.addColorStop(0, rgbStr(curLight.sofaDark));
+    seatGrad.addColorStop(0.10, rgbStr(curLight.sofaSeat));
+    seatGrad.addColorStop(0.86, rgbStr(curLight.sofaBack));
+    seatGrad.addColorStop(1, rgbStr(curLight.sofaDark));
+
+    // Left seat cushion
+    ctx.fillStyle = seatGrad;
+    ctx.beginPath();
+    ctx.moveTo(-10, 562);
+    ctx.quadraticCurveTo(340, 538, 681, 564);
+    ctx.lineTo(681, H + 10);
+    ctx.lineTo(-10, H + 10);
+    ctx.closePath();
+    ctx.fill();
+
+    // Right seat cushion
+    ctx.beginPath();
+    ctx.moveTo(685, 564);
+    ctx.quadraticCurveTo(980, 538, 1265, 566);
+    ctx.lineTo(1265, H + 10);
+    ctx.lineTo(685, H + 10);
+    ctx.closePath();
+    ctx.fill();
+
+    // Center seat cushion cleft shadow & stitch seams
+    ctx.strokeStyle = rgbStr(curLight.sofaDark, 0.85);
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(683, 562);
+    ctx.lineTo(683, H);
+    ctx.stroke();
+
+    ctx.save();
+    ctx.setLineDash([8, 7]);
+    ctx.strokeStyle = 'rgba(255, 248, 236, 0.28)';
+    ctx.lineWidth = 2;
+    // Cushion top & front stitch seams
+    ctx.beginPath();
+    ctx.moveTo(12, 574);
+    ctx.quadraticCurveTo(340, 550, 671, 574);
+    ctx.moveTo(695, 574);
+    ctx.quadraticCurveTo(980, 550, 1240, 576);
+    ctx.moveTo(10, 968);
+    ctx.lineTo(1230, 968);
+    ctx.moveTo(673, 575);
+    ctx.lineTo(673, 965);
+    ctx.moveTo(693, 575);
+    ctx.lineTo(693, 965);
+    ctx.stroke();
+    ctx.restore();
+
+    // 56 Fabric Weave Lines (40+ required) across Backrest & Seat Cushions
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.085)';
+    ctx.lineWidth = 1.6;
+    for (const wl of WEAVE_LINES) {
+      ctx.beginPath();
+      if (wl.vertical) {
+        ctx.moveTo(wl.x1, wl.y1);
+        ctx.lineTo(wl.x1, wl.y1 + wl.len * 0.65);
+      } else {
+        ctx.moveTo(wl.x1, wl.y1);
+        ctx.lineTo(wl.x1 + wl.len, wl.y1);
+      }
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(20, 30, 26, 0.08)';
+      ctx.beginPath();
+      ctx.moveTo(wl.x1 + 3, wl.y1 + 3);
+      ctx.lineTo(wl.x1 + (wl.vertical ? 3 : wl.len * 0.8), wl.y1 + (wl.vertical ? wl.len * 0.55 : 3));
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.085)';
+    }
+
+    // Seat ripple wave when a trimmed crescent tip lands in the saucer
+    if (state.seatRipple > 0) {
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 250, 235, ${(state.seatRipple * 0.24).toFixed(3)})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(SAUCER.x, SAUCER.y, state.seatRippleRadius, state.seatRippleRadius * 0.42, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    drawFluffHollow();
+
+    drawReadingLampBase();
+    drawBlanket();
+
+    // Right Rolled Armrest
+    ctx.fillStyle = 'rgba(15, 22, 20, 0.24)';
+    ctx.beginPath();
+    ctx.moveTo(1196, 365);
+    ctx.quadraticCurveTo(1175, 670, 1205, H);
+    ctx.lineTo(1366, H);
+    ctx.lineTo(1366, 365);
+    ctx.closePath();
+    ctx.fill();
+
+    const armGrad = ctx.createLinearGradient(1195, 340, 1366, 420);
+    armGrad.addColorStop(0, rgbStr(curLight.sofaDark));
+    armGrad.addColorStop(0.35, rgbStr(curLight.sofaSeat));
+    armGrad.addColorStop(1, rgbStr(curLight.sofaBack));
+    ctx.fillStyle = armGrad;
+    ctx.beginPath();
+    ctx.moveTo(1214, 375);
+    ctx.quadraticCurveTo(1220, 316, 1305, 318);
+    ctx.lineTo(1372, 328);
+    ctx.lineTo(1372, H + 10);
+    ctx.lineTo(1222, H + 10);
+    ctx.quadraticCurveTo(1202, 680, 1214, 375);
+    ctx.closePath();
+    ctx.fill();
+
+    // Armrest front scroll piping & dashed seam
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(1292, 405, 64, Math.PI * 0.65, Math.PI * 2.1);
+    ctx.stroke();
+
+    // Diagonal Window Light Bands (3 beams shifting across stages)
+    if (curLight.beamAlpha > 0.01) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      const shift = curLight.beamShift;
+      const beams = [
+        { x: 330 + shift, w: 165 },
+        { x: 610 + shift * 1.1, w: 235 },
+        { x: 950 + shift * 1.2, w: 145 }
+      ];
+      for (const b of beams) {
+        const lg = ctx.createLinearGradient(b.x, 0, b.x - 240, H);
+        lg.addColorStop(0, rgbStr(curLight.beamColor, curLight.beamAlpha));
+        lg.addColorStop(0.65, rgbStr(curLight.beamColor, curLight.beamAlpha * 0.55));
+        lg.addColorStop(1, rgbStr(curLight.beamColor, 0));
+        ctx.fillStyle = lg;
+        ctx.beginPath();
+        ctx.moveTo(b.x, -10);
+        ctx.lineTo(b.x + b.w, -10);
+        ctx.lineTo(b.x + b.w - 340, H + 10);
+        ctx.lineTo(b.x - 340, H + 10);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawReadingLampBase() {
+    // Top-left warm shaded reading lamp (1 unit)
+    ctx.save();
+    // Brass curved gooseneck stand behind top-left sofa corner
+    ctx.strokeStyle = '#B99256';
+    ctx.lineWidth = 11;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(64, 240);
+    ctx.bezierCurveTo(48, 92, 92, 34, 158, 76);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#DFBC7E';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(62, 236);
+    ctx.bezierCurveTo(46, 92, 92, 36, 156, 76);
+    ctx.stroke();
+
+    // Pull chain with tiny wooden bead
+    ctx.strokeStyle = '#D5B276';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(148, 138);
+    ctx.lineTo(148, 184);
+    ctx.stroke();
+    ctx.fillStyle = '#E6B875';
+    ctx.beginPath();
+    ctx.arc(148, 188, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Warm bulb inside shade
+    const glow = curLight.lampGlow;
+    ctx.fillStyle = glow > 0.15 ? `rgba(255, 236, 175, ${0.45 + glow * 0.55})` : '#EAE0CE';
+    ctx.beginPath();
+    ctx.arc(184, 136, 18, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Pleated fabric trapezoid lampshade
+    ctx.translate(172, 112);
+    ctx.rotate(-0.48);
+    const shadeGrad = ctx.createLinearGradient(-46, 0, 46, 0);
+    if (glow > 0.15) {
+      shadeGrad.addColorStop(0, '#E09E5A');
+      shadeGrad.addColorStop(0.5, '#FFE0A3');
+      shadeGrad.addColorStop(1, '#D28B49');
+    } else {
+      shadeGrad.addColorStop(0, '#C9B193');
+      shadeGrad.addColorStop(0.5, '#EAD8BE');
+      shadeGrad.addColorStop(1, '#BA9F80');
+    }
+    ctx.fillStyle = shadeGrad;
+    ctx.beginPath();
+    ctx.moveTo(-26, -34);
+    ctx.lineTo(26, -34);
+    ctx.lineTo(54, 32);
+    ctx.lineTo(-54, 32);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(120, 72, 32, 0.25)';
+    ctx.lineWidth = 2;
+    for (let p = -2; p <= 2; p++) {
+      ctx.beginPath();
+      ctx.moveTo(p * 9, -33);
+      ctx.lineTo(p * 19, 31);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawReadingLampLightOverlay() {
+    const glow = curLight.lampGlow;
+    if (glow <= 0.02) return;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    const spot = ctx.createRadialGradient(210, 165, 25, 620, 560, 860);
+    spot.addColorStop(0, `rgba(255, 224, 152, ${(0.46 * glow).toFixed(3)})`);
+    spot.addColorStop(0.38, `rgba(255, 198, 118, ${(0.24 * glow).toFixed(3)})`);
+    spot.addColorStop(0.75, `rgba(255, 174, 96, ${(0.09 * glow).toFixed(3)})`);
+    spot.addColorStop(1, 'rgba(255, 165, 85, 0)');
+    ctx.fillStyle = spot;
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+
+  // Cache the feathered silhouette of the lamplight. The moving claws and
+  // the hand-held tool are drawn at full resolution underneath it.
+  let nightMask;
+  function drawMidnight() {
+    if (state.focus < 0.003) return;
+    if (!nightMask) {
+      nightMask = document.createElement('canvas');
+      nightMask.width = W;
+      nightMask.height = H;
+      const mask = nightMask.getContext('2d');
+      mask.fillStyle = 'rgba(8,12,37,0.91)';
+      mask.fillRect(0, 0, W, H);
+      mask.globalCompositeOperation = 'destination-out';
+      function pool(x, y, rx, ry, core, strength) {
+        mask.save();
+        mask.translate(x, y);
+        mask.scale(rx, ry);
+        const light = mask.createRadialGradient(0, 0, 0, 0, 0, 1);
+        light.addColorStop(0, 'white');
+        light.addColorStop(core, 'rgba(255,255,255,.97)');
+        light.addColorStop(lerp(core, 1, 0.55), 'rgba(255,255,255,.45)');
+        light.addColorStop(1, 'rgba(255,255,255,0)');
+        mask.globalAlpha = strength;
+        mask.fillStyle = light;
+        mask.fillRect(-1,-1,2,2);
+        mask.restore();
+      }
+      pool(190, 142, 118, 112, 0.39, 0.96);
+      pool(CAT_X, 374, 425, 375, 0.51, 1);
+      pool(CAT_X, 620, 548, 336, 0.48, 0.78);
+      for (const p of paws) pool(p.baseX, 710, 246, 247, 0.55, 1);
+      pool(SAUCER.x, SAUCER.y, 211, 167, 0.56, 1);
+      pool(175, 858, 211, 145, 0.33, 0.55);
+      pool(HOLLOW.x, HOLLOW.y, 188, 143, 0.33, 0.38);
+      pool(98, 558, 134, 206, 0.3, 0.2);
+    }
+    ctx.save();
+    ctx.globalAlpha = state.focus;
+    ctx.drawImage(nightMask, 0, 0);
+    ctx.globalCompositeOperation = 'screen';
+    softOval(196, 149, 168, 144, [255,183,77], 0.69);
+    const beam = ctx.createLinearGradient(202, 143, 568, 482);
+    beam.addColorStop(0, 'rgba(255,218,137,.4)');
+    beam.addColorStop(0.6, 'rgba(255,194,110,.08)');
+    beam.addColorStop(1, 'rgba(255,178,92,0)');
+    ctx.fillStyle = beam;
+    ctx.beginPath();
+    ctx.moveTo(140, 165);
+    ctx.lineTo(235, 116);
+    ctx.lineTo(983, 224);
+    ctx.lineTo(383, 876);
+    ctx.fill();
+    softOval(647, 384, 323, 292, [255,192,111], 0.18);
+    for (const paw of paws) softOval(paw.x, paw.y, 203, 186, [255,194,104], 0.17);
+    softOval(1137, 844, 183, 132, [255,202,122], 0.24);
+    if (trimmer.dragging) softOval(trimmer.bladeX, trimmer.bladeY, 74, 74, [255,229,164], 0.21);
+    ctx.restore();
+  }
+
+  // ---------------- Cat Rendering (Body, Tail, Large Face, 10 Chin Tufts, Both Paws) ----------------
+  function drawCurledTail(bodyLift) {
+    // Bend the last part of the curl around a steady root. The first flick
+    // peaks just as the eyes open and settles into a smaller raised curl.
+    const flick = state.eyeOpen * Math.exp(-5 * state.alertTimer) * Math.sin(13 * state.alertTimer);
+    const sway = Math.sin(state.tailPhase) * (7 + state.tailFlick * 11);
+    const lift = state.eyeOpen * 24 + flick * 60;
+    const tx = 1103 + sway * 0.62 + lift * 0.8;
+    const ty = 404 + sway - lift;
+    const lean = (tx - 1103) * 0.48;
+    ctx.save();
+    ctx.translate(0, bodyLift * 0.32);
+    softOval(1084, 563, 132, 34, [26, 43, 39], 0.42);
+    ctx.beginPath();
+    ctx.moveTo(966, 449);
+    ctx.bezierCurveTo(1042, 507, 1118, 530, 1134, 466);
+    ctx.bezierCurveTo(1140, 443 - lift * 0.42, tx + 24, ty + 25, tx - 4 - lean * 0.46, ty + 20);
+    ctx.bezierCurveTo(tx - 32, ty + 14, tx - 25 + lean * 0.42, ty - 22, tx + 3 + lean * 0.6, ty - 21);
+    ctx.bezierCurveTo(1169 + lean, ty - 17, 1200, 421 - lift * 0.5, 1190, 481);
+    ctx.bezierCurveTo(1172, 591, 1047, 593, 952, 536);
+    ctx.closePath();
+    const coat = ctx.createLinearGradient(1097, 444, 1154, 562);
+    coat.addColorStop(0, '#E5A36A');
+    coat.addColorStop(0.45, '#F4C18A');
+    coat.addColorStop(1, '#C6864F');
+    ctx.fillStyle = coat;
+    ctx.fill();
+    ctx.clip();
+    ctx.fillStyle = '#C8824E';
+    ctx.beginPath();
+    ctx.moveTo(1057, 479);
+    ctx.quadraticCurveTo(1052, 534, 1025, 586);
+    ctx.lineTo(1056, 587);
+    ctx.quadraticCurveTo(1084, 539, 1082, 476);
+    ctx.moveTo(1093, 480);
+    ctx.quadraticCurveTo(1127, 514, 1105, 581);
+    ctx.lineTo(1135, 572);
+    ctx.quadraticCurveTo(1155, 520, 1112, 470);
+    ctx.moveTo(1127, 447);
+    ctx.quadraticCurveTo(1165, 448, 1202, 470);
+    ctx.lineTo(1202, 498);
+    ctx.quadraticCurveTo(1167, 469, 1122, 471);
+    ctx.fill();
+
+    ctx.fillStyle = '#FFF0D4';
+    ctx.beginPath();
+    ctx.moveTo(1080, ty - 40);
+    ctx.lineTo(1205, ty - 40);
+    ctx.lineTo(1205, ty + 12 + lift * 0.61);
+    ctx.quadraticCurveTo(1161, ty + 4 + lift * 0.5, 1150, ty + 28 + lift * 0.48);
+    ctx.lineTo(1149, ty + 20 + lift * 0.46);
+    ctx.quadraticCurveTo(1134, ty + 25 + lift * 0.4, 1122, ty + 46 + lift * 0.2);
+    ctx.lineTo(1068, ty + 43);
+    ctx.closePath();
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(255, 254, 236, 0.42)';
+    ctx.beginPath();
+    ctx.moveTo(tx - 2, ty - 12);
+    ctx.quadraticCurveTo(1154 + lean, ty - 7, 1170 + lean * 0.4, ty + 36);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawHaunch(bodyLift, rollWiggle) {
+    ctx.save();
+    ctx.translate(rollWiggle * 0.32, bodyLift * 0.48);
+    softOval(934, 580, 166, 50, [26, 38, 34], 0.49);
+    const coat = ctx.createRadialGradient(952, 363, 12, 929, 442, 170);
+    coat.addColorStop(0, '#F9D9AA');
+    coat.addColorStop(0.52, '#EFB97E');
+    coat.addColorStop(1, '#C5834F');
+    ctx.fillStyle = coat;
+    ctx.beginPath();
+    ctx.ellipse(882, 453, 186, 147, -0.08, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = 'rgba(189, 115, 59, 0.48)';
+    ctx.beginPath();
+    ctx.moveTo(925, 284);
+    ctx.quadraticCurveTo(950, 331, 931, 373);
+    ctx.quadraticCurveTo(974, 345, 968, 303);
+    ctx.moveTo(992, 308);
+    ctx.quadraticCurveTo(993, 352, 959, 393);
+    ctx.quadraticCurveTo(1013, 374, 1027, 337);
+    ctx.moveTo(1040, 360);
+    ctx.quadraticCurveTo(1028, 393, 996, 405);
+    ctx.quadraticCurveTo(1037, 407, 1064, 384);
+    ctx.fill();
+    softOval(867, 426, 119, 148, [149, 83, 35], 0.33);
+    ctx.restore();
+
+    // A bent hock and the cream toes of the rear foot tucked under the flank.
+    const hock = ctx.createLinearGradient(981, 426, 1010, 591);
+    hock.addColorStop(0, '#F7CF9D');
+    hock.addColorStop(0.62, '#EBB47C');
+    hock.addColorStop(1, '#C9864E');
+    ctx.fillStyle = hock;
+    ctx.beginPath();
+    ctx.moveTo(874, 545);
+    ctx.bezierCurveTo(907, 431, 967, 405, 1015, 438);
+    ctx.bezierCurveTo(1085, 486, 1049, 581, 968, 590);
+    ctx.quadraticCurveTo(912, 599, 874, 545);
+    ctx.fill();
+    const foot = ctx.createLinearGradient(962, 525, 970, 595);
+    foot.addColorStop(0, '#FFF6E5');
+    foot.addColorStop(0.68, '#FDE6C9');
+    foot.addColorStop(1, '#E8B787');
+    ctx.fillStyle = foot;
+    ctx.beginPath();
+    ctx.moveTo(913, 548);
+    ctx.bezierCurveTo(941, 546, 976, 516, 1000, 529);
+    ctx.quadraticCurveTo(1013, 534, 1012, 548);
+    ctx.bezierCurveTo(1031, 551, 1029, 575, 1012, 579);
+    ctx.quadraticCurveTo(1001, 599, 965, 595);
+    ctx.quadraticCurveTo(912, 596, 893, 578);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#E0AC78';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(1012, 548);
+    ctx.quadraticCurveTo(1003, 544, 993, 551);
+    ctx.moveTo(1012, 579);
+    ctx.quadraticCurveTo(1007, 572, 994, 574);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawChest(hx, bodyLift) {
+    const t = state.alertTimer;
+    const warmth = needsHide() ? 0 : state.eyeOpen * (0.82 + 0.18 * Math.sin(t * 4));
+    ctx.save();
+    ctx.translate(hx, bodyLift * 0.65 - state.chinLift * 9);
+    softOval(0, 560, 155, 74, [170, 95, 44], 0.28);
+    if (warmth > 0.01) {
+      softOval(0, 565, 173, 89, [255, 172, 54], 0.86 * warmth);
+    }
+    // The bib is one continuous mass. Only the free ends of the silky
+    // guard hairs separate, sweeping sideways when stroked.
+    const bib = ctx.createLinearGradient(0, 486, 0, 594);
+    bib.addColorStop(0, '#F3CE9F');
+    bib.addColorStop(0.52, '#FFEFDA');
+    bib.addColorStop(1, '#F8D5A9');
+    ctx.fillStyle = bib;
+    ctx.beginPath();
+    ctx.moveTo(-130, 468);
+    ctx.bezierCurveTo(-113, 566, -61, 580, 0, 593);
+    ctx.bezierCurveTo(75, 576, 117, 539, 130, 468);
+    ctx.fill();
+
+    const fur = ctx.createLinearGradient(0, 0.2, 0, 1);
+    fur.addColorStop(0, '#F9DFBF');
+    fur.addColorStop(0.48, '#FFF4DE');
+    fur.addColorStop(0.78, '#FFF9EA');
+    fur.addColorStop(1, '#FFEACB');
+    for (const tuft of chinTufts) {
+      const { w, h, sweep, shiver } = tuft;
+      ctx.save();
+      ctx.translate(tuft.baseX - CAT_X, tuft.baseY);
+      ctx.rotate(-tuft.bend * Math.PI / 180);
+      // Shear just the tips, keeping each root anchored below the chin.
+      ctx.transform(w * Math.sign(sweep), 0, shiver, h + shiver * 0.44, 0, 0);
+      const reach = Math.abs(sweep) / w;
+      ctx.fillStyle = fur;
+      ctx.beginPath();
+      ctx.moveTo(-0.49, 0);
+      ctx.bezierCurveTo(-0.54, 0.67, -0.41, 1.09, reach, 0.99);
+      ctx.bezierCurveTo(reach - 0.13, 0.95, reach - 0.16, 0.94, reach - 0.18, 0.91);
+      ctx.bezierCurveTo(reach + 0.08, 0.88, 0.57, 0.55, 0.41, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      // Tapered strands on a much softer undercoat, with a few flyaways
+      // extending beyond the silhouette. Follow the same bend as the lock.
+      ctx.fillStyle = 'rgba(222, 151, 81, 0.19)';
+      ctx.beginPath();
+      ctx.moveTo(-0.33, 0.64);
+      ctx.bezierCurveTo(-0.26, 0.89, reach - 0.32, 0.99, reach, 0.99);
+      ctx.bezierCurveTo(reach - 0.23, 0.97, -0.24, 0.82, -0.33, 0.64);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255, 255, 250, 0.85)';
+      ctx.beginPath();
+      ctx.moveTo(-0.19, 0.54);
+      ctx.quadraticCurveTo(-0.18, 0.86, reach - 0.15, 0.92);
+      ctx.quadraticCurveTo(-0.12, 0.81, -0.19, 0.54);
+      ctx.moveTo(reach, 0.87);
+      ctx.quadraticCurveTo(0.23, 0.75, 0.13, 0.54);
+      ctx.quadraticCurveTo(0.25, 0.81, reach, 0.87);
+      ctx.fill();
+      if (h > 80 && w >= 100) {
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = 'rgba(255, 244, 219, 0.87)';
+        ctx.lineWidth = 0.013;
+        ctx.beginPath();
+        ctx.moveTo(-0.28, 0.79);
+        ctx.quadraticCurveTo(-0.15, 1.06, reach + 0.03, 0.95);
+        ctx.moveTo(reach - 0.14, 0.83);
+        ctx.quadraticCurveTo(reach + 0.02, 0.96, reach + 0.1, 0.87);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    // A moving patch of warm reflected light traces the short rub under
+    // the jaw. The slower chin lift follows if the player hesitates.
+    if (warmth > 0.01) {
+      const x = 67 * Math.sin(t * 3.7 - 1.4);
+      const y = 562 - x * x * 0.0026;
+      softOval(x, y, 96, 58, [255, 192, 80], 0.54 * warmth);
+      softOval(x, y, 55, 34, [255, 255, 251], 0.95 * warmth);
+      ctx.globalAlpha = warmth;
+      drawGlint(x, y, 7.5);
+      drawGlint(x + 16, y - 8, 3.5);
+    }
+    ctx.restore();
+  }
+
+  function getHeadPose() {
+    const breath = Math.sin(state.breathPhase);
+    const stageIdx = getTargetLightingStage();
+    const breathAmp = stageIdx >= 1 ? 5.5 : 3.6;
+    const bodyLift = breath * breathAmp;
+    const rollWiggle = state.rolloverAnim > 0 ? Math.sin(state.rolloverAnim * Math.PI * 3) * 20 : 0;
+
+    const lean = wool.cuddle;
+    const hx = CAT_X + rollWiggle + lean * (wool.side * 48 + Math.sin(state.totalTime * 9) * 6);
+    const hy = CAT_Y + bodyLift * 0.55 - state.chinLift * 14 + (state.deepSleep ? 8 : 0)
+      + lean * (36 + 4 * Math.cos(state.totalTime * 9));
+    const nTwitch = Math.sin(state.noseTwitch * Math.PI * 4) * 2.4;
+    const ny = hy + 28 + nTwitch * 0.4;
+    return { stageIdx, bodyLift, rollWiggle, hx, hy, nTwitch, ny };
+  }
+
+  function drawCatHeadAndBody() {
+    const { stageIdx, bodyLift, rollWiggle, hx, hy, nTwitch, ny } = headPose;
+    drawCurledTail(bodyLift);
+    drawHaunch(bodyLift, rollWiggle);
+
+    // The shoulders overlap the hip, with the chest resting on the seat.
+    softOval(CAT_X + curLight.shadowStretch * 13, 605, 301, 87, [22, 33, 29], 0.48);
+    const bodyGrad = ctx.createRadialGradient(hx, 440 + bodyLift, 40, hx, 485 + bodyLift, 280);
+    bodyGrad.addColorStop(0, '#FAECD6');
+    bodyGrad.addColorStop(0.65, '#EBC08E');
+    bodyGrad.addColorStop(1, '#D39E68');
+    ctx.fillStyle = bodyGrad;
+    ctx.beginPath();
+    ctx.ellipse(hx, 488 + bodyLift, 262, 158, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Front legs taper from the shoulder before widening at the wrist.
+    for (const paw of paws) {
+      ctx.save();
+      ctx.translate(hx + paw.side * 163, 511 + bodyLift);
+      ctx.scale(paw.side, 1);
+      const wristX = (paw.x - hx) * paw.side - 163;
+      const wristY = paw.y - 511 - bodyLift;
+      const sleeve = ctx.createLinearGradient(15, -32, 74, 187);
+      sleeve.addColorStop(0, '#E9B47D');
+      sleeve.addColorStop(0.4, '#F2C48F');
+      sleeve.addColorStop(1, '#D69862');
+      ctx.fillStyle = sleeve;
+      ctx.beginPath();
+      ctx.moveTo(-49, -55);
+      ctx.bezierCurveTo(55, -73, 83, -21, 105, 57);
+      ctx.quadraticCurveTo(118, 100, wristX + 73, wristY);
+      ctx.lineTo(wristX - 80, wristY + 12);
+      ctx.bezierCurveTo(wristX - 59, wristY - 97, -65, 83, -68, 10);
+      ctx.closePath();
+      ctx.fill();
+
+      const socks = ctx.createLinearGradient(-9, -14, 44, 161);
+      socks.addColorStop(0, '#FADDAB');
+      socks.addColorStop(0.26, '#FFEBD0');
+      socks.addColorStop(0.62, '#FFF5E5');
+      socks.addColorStop(1, '#F3D2AD');
+      ctx.fillStyle = socks;
+      ctx.beginPath();
+      ctx.moveTo(-55, -4);
+      ctx.quadraticCurveTo(3, -36, 35, 11);
+      ctx.quadraticCurveTo(85, 74, wristX + 55, wristY);
+      ctx.lineTo(wristX - 77, wristY);
+      ctx.bezierCurveTo(wristX - 51, wristY - 110, -50, 90, -55, -4);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    drawChest(hx, bodyLift);
+
+    // Purr concentric warm waves radiating from throat
+    for (const pw of purrWaves) {
+      ctx.strokeStyle = `rgba(255, 226, 172, ${pw.alpha.toFixed(3)})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(pw.x, pw.y, pw.r * 1.25, pw.r * 0.78, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // 4. Two Triangular Ears (each with 4 soft inner-ear fur tufts)
+    const alertFlatten = state.eyeOpen * 0.43;
+    for (const side of [-1, 1]) {
+      ctx.save();
+      const earBaseX = hx + side * 148;
+      const earBaseY = hy - 108;
+      const twitch = (side === -1 ? state.earTwitchL : state.earTwitchR) * 0.16;
+      const flick = state.ring * Math.sin(state.ring * Math.PI * 3) * (side > 0 ? 0.16 : 0.06);
+      const earFold = state.eyeOpen * (side === paws[state.alertPaw]?.side ? 1 : 0.8);
+      ctx.translate(earBaseX, earBaseY + 7 * earFold);
+      ctx.rotate(side * (0.16 + alertFlatten - twitch * (1 - earFold) + flick));
+      ctx.scale(1, 1 - 0.18 * earFold);
+
+      // Outer triangular ear
+      ctx.fillStyle = '#E2A86E';
+      ctx.beginPath();
+      ctx.moveTo(-58, 22);
+      ctx.quadraticCurveTo(-48, -72, -side * 12, -118);
+      ctx.quadraticCurveTo(44, -68, 56, 28);
+      ctx.closePath();
+      ctx.fill();
+
+      // Soft pink inner ear
+      const earPink = ctx.createLinearGradient(0, -96, 0, 18);
+      earPink.addColorStop(0, '#F6A8B8');
+      earPink.addColorStop(1, '#FCD2DA');
+      ctx.fillStyle = earPink;
+      ctx.beginPath();
+      ctx.moveTo(-36, 16);
+      ctx.quadraticCurveTo(-30, -56, -side * 9, -92);
+      ctx.quadraticCurveTo(28, -52, 36, 20);
+      ctx.closePath();
+      ctx.fill();
+
+      // 4 Soft inner-ear fur tufts per ear
+      ctx.fillStyle = '#FFF7EA';
+      for (let f = 0; f < 4; f++) {
+        const fy = 12 - f * 18;
+        const fx = -side * (26 - f * 4);
+        const len = 34 - f * 4;
+        ctx.beginPath();
+        ctx.moveTo(fx, fy - 7);
+        ctx.quadraticCurveTo(fx + side * len * 0.65, fy - 9, fx + side * len, fy - 2);
+        ctx.quadraticCurveTo(fx + side * len * 0.55, fy + 6, fx, fy + 6);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 5. Large Cat Face (width ~460px, rx = 230) + Cheek Fur Tufts (4 left + 4 right = 8 tufts)
+    // Head drop shadow onto chest
+    const jawShadow = ctx.createLinearGradient(0, hy + 146, 0, hy + 180);
+    jawShadow.addColorStop(0, 'rgba(135, 92, 52, 0.18)');
+    jawShadow.addColorStop(1, 'rgba(135, 92, 52, 0)');
+    ctx.fillStyle = jawShadow;
+    ctx.beginPath();
+    ctx.ellipse(hx, hy + 18, 224, 162, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 8 Cheek fur tufts (4 left, 4 right)
+    const cheekShiver = (state.purrChainTimer >= 0.15 && state.purrChainTimer <= 0.48)
+      ? Math.sin(state.totalTime * 55) * 4 : state.purrLevel * Math.sin(state.totalTime * 42) * 1.2;
+
+    for (const side of [-1, 1]) {
+      for (let c = 0; c < 4; c++) {
+        const cy = hy - 14 + c * 26;
+        const cx = hx + side * (206 - Math.abs(c - 1.5) * 12) + side * cheekShiver;
+        const tipX = cx + side * (36 - c * 3);
+        const tipY = cy + (c - 1.2) * 9;
+        ctx.fillStyle = c < 2 ? '#F3CFA4' : '#FFF4E3';
+        ctx.beginPath();
+        ctx.moveTo(cx - side * 14, cy - 16);
+        ctx.quadraticCurveTo(lerp(cx, tipX, 0.6), tipY - 10, tipX, tipY);
+        ctx.quadraticCurveTo(lerp(cx, tipX, 0.6), tipY + 12, cx - side * 14, cy + 16);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // Main face shape (~460px wide)
+    const faceGrad = ctx.createRadialGradient(hx, hy - 25, 30, hx, hy + 10, 236);
+    faceGrad.addColorStop(0, '#FFF6E8');
+    faceGrad.addColorStop(0.68, '#F6D6AC');
+    faceGrad.addColorStop(1, '#E6B47E');
+    ctx.fillStyle = faceGrad;
+    ctx.beginPath();
+    ctx.ellipse(hx, hy, 224, 164, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Soft cream lower-face mask
+    ctx.fillStyle = '#FFF8EE';
+    ctx.beginPath();
+    ctx.ellipse(hx, hy + 46, 172, 108, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Gentle forehead tabby stripes (3 warm caramel strokes)
+    ctx.strokeStyle = 'rgba(204, 140, 82, 0.48)';
+    ctx.lineCap = 'round';
+    for (let s = -1; s <= 1; s++) {
+      ctx.lineWidth = s === 0 ? 12 : 9;
+      ctx.beginPath();
+      ctx.moveTo(hx + s * 34, hy - 142 + Math.abs(s) * 8);
+      ctx.quadraticCurveTo(hx + s * 28, hy - 105, hx + s * 20, hy - 78 + Math.abs(s) * 6);
+      ctx.stroke();
+    }
+
+    // Warm rosy cheek blush when happy/purring
+    if (state.happySquint > 0.05 || state.purrLevel > 0.1) {
+      const blushA = clamp(state.happySquint * 0.28 + state.purrLevel * 0.14, 0, 0.36);
+      for (const side of [-1, 1]) {
+        const bg = ctx.createRadialGradient(hx + side * 124, hy + 34, 4, hx + side * 124, hy + 34, 42);
+        bg.addColorStop(0, `rgba(255, 142, 164, ${blushA.toFixed(3)})`);
+        bg.addColorStop(1, 'rgba(255, 142, 164, 0)');
+        ctx.fillStyle = bg;
+        ctx.beginPath();
+        ctx.arc(hx + side * 124, hy + 34, 42, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 6. Brow Sensory Hairs (3 left + 3 right = 6 hairs)
+    ctx.strokeStyle = 'rgba(255, 252, 245, 0.88)';
+    ctx.lineWidth = 2.1;
+    for (const side of [-1, 1]) {
+      for (let b = 0; b < 3; b++) {
+        const bx = hx + side * (74 + b * 17);
+        const by = hy - 58 - b * 4;
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.quadraticCurveTo(bx + side * (16 + b * 6), by - 36 - b * 7, bx + side * (36 + b * 10), by - 44 - b * 5);
+        ctx.stroke();
+      }
+    }
+
+    // 7. Eyes: Pretend-Sleep Closed -> Amber Narrow Peek-Eye Alert -> Melted Happy Arcs
+    for (const side of [-1, 1]) {
+      const ex = hx + side * 94;
+      const ey = hy - 4;
+
+      const watching = state.alertKind === 'watch';
+      if (state.eyeOpen > 0.04 && (watching || side === paws[state.alertPaw]?.side)) {
+        // Amber narrow suspicious half-open peek-eyes tracking the trimmer
+        const slitH = 2.5 + state.eyeOpen * (watching ? 29 : 12);
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(ex - 36, ey + side * 2);
+        ctx.quadraticCurveTo(ex, ey - slitH * 1.15, ex + 36, ey - side * 2);
+        ctx.quadraticCurveTo(ex, ey + slitH * 1.25, ex - 36, ey + side * 2);
+        ctx.closePath();
+
+        const gx = (watching ? 20 : 16) * Math.tanh((state.gazeX - ex) / 230);
+        const gy = (watching ? 8 : 4) * state.eyeOpen * Math.tanh((state.gazeY - ey) / 185);
+        const irisGrad = ctx.createRadialGradient(ex + gx, ey + gy, 2, ex + gx, ey + gy, 28);
+        irisGrad.addColorStop(0, '#FFF099');
+        irisGrad.addColorStop(0.55, '#E89F24');
+        irisGrad.addColorStop(1, '#A8640C');
+        ctx.fillStyle = irisGrad;
+        ctx.fill();
+        ctx.clip();
+
+        ctx.fillStyle = '#2B180A';
+        ctx.beginPath();
+        ctx.ellipse(ex + gx, ey + gy, watching ? 10 : 7.2, watching ? 20 : 14.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = 'rgba(255,255,255,0.88)';
+        ctx.beginPath();
+        ctx.arc(ex + gx - 3, ey + gy - 4, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Upper lid suspicion shadow
+        ctx.fillStyle = 'rgba(90, 52, 22, 0.28)';
+        ctx.fillRect(ex - 40, ey - 22, 80, 14);
+        ctx.restore();
+
+        // Eyelid outline
+        ctx.strokeStyle = '#5A3A22';
+        ctx.lineWidth = 3.8;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(ex - 37, ey + side * 2);
+        ctx.quadraticCurveTo(ex, ey - slitH * 1.15, ex + 37, ey - side * 2);
+        ctx.stroke();
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(ex - 35, ey + side * 2);
+        ctx.quadraticCurveTo(ex, ey + slitH * 1.25, ex + 35, ey - side * 2);
+        ctx.stroke();
+      } else {
+        // Closed sleeping arc <-> Happy upward melted arc (︶ ︶)
+        const curveY = lerp(16, -20, state.happySquint);
+        ctx.strokeStyle = '#5D3D24';
+        ctx.lineWidth = 4.5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(ex - 34, ey + (state.happySquint > 0.5 ? 5 : -2));
+        ctx.quadraticCurveTo(ex, ey + curveY, ex + 34, ey + (state.happySquint > 0.5 ? 5 : -2));
+        ctx.stroke();
+
+        // Tiny outer eyelash flick
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(ex + side * 32, ey + (state.happySquint > 0.5 ? 4 : -1));
+        ctx.lineTo(ex + side * 41, ey - 4 + state.happySquint * 4);
+        ctx.stroke();
+      }
+    }
+
+    // 8. Whiskers (6 left + 6 right = 12 whiskers)
+    const whiskerVib = state.purrLevel * Math.sin(state.totalTime * 50) * 1.5
+      + (stageIdx === 0 && !state.alertActive ? Math.sin(state.totalTime * 6.5) * 1.2 : 0);
+    ctx.strokeStyle = 'rgba(255, 252, 246, 0.92)';
+    ctx.lineWidth = 2.3;
+    ctx.lineCap = 'round';
+    for (const side of [-1, 1]) {
+      for (let w = 0; w < 6; w++) {
+        const row = Math.floor(w / 2); // 3 height tiers x 2 lengths/angles = 6
+        const inner = w % 2;
+        const sx = hx + side * (66 + inner * 14);
+        const sy = hy + 36 + row * 11;
+        const ex = hx + side * (238 + inner * 32 - row * 8);
+        const ey = sy - 14 + row * 17 + inner * 6 + whiskerVib;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.quadraticCurveTo(lerp(sx, ex, 0.5), ey - 10, ex, ey);
+        ctx.stroke();
+      }
+    }
+
+    // 9. Plump ω-shaped Muzzle & Small Pink Nose
+
+    // Soft plump muzzle cushions
+    ctx.fillStyle = '#FFFDF9';
+    ctx.beginPath();
+    ctx.ellipse(hx - 24, ny + 22, 30, 22, -0.1, 0, Math.PI * 2);
+    ctx.ellipse(hx + 24, ny + 22, 30, 22, 0.1, 0, Math.PI * 2);
+    ctx.fill();
+
+    // ω mouth line (relaxes/softens progressively in later stages & chin rubs)
+    const smileLift = state.happySquint * 5 + (stageIdx >= 1 ? 2.5 : 0);
+    ctx.strokeStyle = '#6E4B32';
+    ctx.lineWidth = 3.4;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(hx - 40, ny + 22 - smileLift);
+    ctx.quadraticCurveTo(hx - 21, ny + 38, hx, ny + 18);
+    ctx.quadraticCurveTo(hx + 21, ny + 38, hx + 40, ny + 22 - smileLift);
+    ctx.stroke();
+
+    // Cozy sigh breath puff when alibi succeeds
+    if (state.sighAnim > 0.05) {
+      ctx.fillStyle = `rgba(255, 250, 238, ${(state.sighAnim * 0.38).toFixed(3)})`;
+      const d = (1 - state.sighAnim) * 48;
+      ctx.beginPath();
+      ctx.arc(hx - 18 - d * 0.4, ny + 34 + d * 0.5, 10 + d * 0.25, 0, Math.PI * 2);
+      ctx.arc(hx + 18 + d * 0.4, ny + 34 + d * 0.5, 9 + d * 0.22, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Small glossy sakura-pink nose
+    const noseW = 16 + nTwitch * 0.8;
+    const noseGrad = ctx.createLinearGradient(hx, ny - 8, hx, ny + 12);
+    noseGrad.addColorStop(0, '#FFA6BC');
+    noseGrad.addColorStop(1, '#EC7E9B');
+    ctx.fillStyle = noseGrad;
+    ctx.beginPath();
+    ctx.moveTo(hx - noseW, ny - 5);
+    ctx.quadraticCurveTo(hx, ny - 11, hx + noseW, ny - 5);
+    ctx.quadraticCurveTo(hx + noseW * 0.8, ny + 7, hx, ny + 13);
+    ctx.quadraticCurveTo(hx - noseW * 0.8, ny + 7, hx - noseW, ny - 5);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+    ctx.beginPath();
+    ctx.ellipse(hx - 5, ny - 4, 4.5, 2.3, -0.25, 0, Math.PI * 2);
+    ctx.fill();
+    drawBreathBubble();
+  }
+
+  function drawBreathBubble() {
+    const { x, y, r } = bubble;
+    if (r < 1) return;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(r, r);
+    const glass = ctx.createRadialGradient(-0.25, -0.35, 0.08, 0, 0, 1);
+    glass.addColorStop(0, 'rgba(255,255,255,.58)');
+    glass.addColorStop(0.47, 'rgba(168,227,244,.15)');
+    glass.addColorStop(0.82, 'rgba(100,184,221,.35)');
+    glass.addColorStop(1, 'rgba(196,239,250,.85)');
+    ctx.fillStyle = glass;
+    ctx.beginPath();
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 0.052;
+    ctx.strokeStyle = 'rgba(87,150,188,.75)';
+    ctx.stroke();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 0.12;
+    ctx.beginPath();
+    ctx.arc(0, 0, 0.76, 3.74, 4.46);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, 0.89, 0.49, 1.55);
+    ctx.strokeStyle = '#FFE1EB';
+    ctx.stroke();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(0.1, -0.69, 0.085, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawPawsBaseAndPads() {
+    for (const paw of paws) {
+      // Long soft afternoon/lamp shadow on sofa cushion
+      ctx.fillStyle = 'rgba(18, 28, 25, 0.24)';
+      ctx.beginPath();
+      ctx.ellipse(
+        paw.x + curLight.shadowStretch * 16,
+        paw.y + 28 + curLight.shadowStretch * 10,
+        122,
+        96,
+        0, 0, Math.PI * 2
+      );
+      ctx.fill();
+
+      // Main furry paw cushion (~240px width)
+      const pGrad = ctx.createRadialGradient(paw.x, paw.y - 10, 18, paw.x, paw.y + 18, 128);
+      pGrad.addColorStop(0, '#FFF9F0');
+      pGrad.addColorStop(0.72, '#F7DEC0');
+      pGrad.addColorStop(1, '#E3B686');
+      ctx.fillStyle = pGrad;
+      ctx.beginPath();
+      ctx.ellipse(paw.x, paw.y + 22, 114, 88, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Lay down all five fur mounds before painting any pink pads.
+      for (const toe of paw.toes) {
+        ctx.save();
+        ctx.translate(toe.padX, toe.padY);
+        ctx.rotate(toe.angle + Math.PI / 2);
+
+        // Toe fur mound
+        const edge = ctx.createLinearGradient(0, -36, 0, 28);
+        edge.addColorStop(0, '#E5B98A');
+        edge.addColorStop(1, 'rgba(223, 170, 117, 0.12)');
+        ctx.fillStyle = edge;
+        ctx.beginPath();
+        ctx.ellipse(0, -2, 29, 35, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        const fur = ctx.createLinearGradient(0, -28, 0, 34);
+        fur.addColorStop(0, '#FFF9F0');
+        fur.addColorStop(0.68, '#FFF4E2');
+        fur.addColorStop(1, '#F7DEC0');
+        ctx.fillStyle = fur;
+        ctx.beginPath();
+        ctx.ellipse(0, -1, 27, 33, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      for (const toe of paw.toes) {
+        ctx.save();
+        ctx.translate(toe.padX, toe.padY);
+        ctx.rotate(toe.angle + Math.PI / 2);
+        // Parting short toe fur lines when digital pad is squished
+        const sq = Math.max(0, toe.squish);
+        if (sq > 0.02) {
+          ctx.strokeStyle = 'rgba(210, 165, 120, 0.55)';
+          ctx.lineWidth = 1.8;
+          for (const s of [-1, 1]) {
+            ctx.beginPath();
+            ctx.moveTo(s * (15 + sq * 5), -6);
+            ctx.lineTo(s * (23 + sq * 8), -12);
+            ctx.moveTo(s * (16 + sq * 5), 5);
+            ctx.lineTo(s * (24 + sq * 7), 8);
+            ctx.stroke();
+          }
+        }
+
+        // Glossy Pink Digital Pad (5 per paw) with elastic lateral bulge & depression
+        const gle = toe.gleam * 0.12 + Math.sin(paw.gooPaa * Math.PI) * 0.12;
+        const rx = 15.5 * (1 + sq * 0.31 + gle);
+        const ry = 19 * (1 - sq * 0.30 + gle);
+
+        const padGrad = ctx.createRadialGradient(-3, -5 + sq * 7, 2, 0, 1 + sq * 5, 21);
+        padGrad.addColorStop(0, toe.trimmed ? '#FFE1C9' : '#FFC0D2');
+        padGrad.addColorStop(0.55, toe.trimmed ? '#FFB39C' : '#FF93B1');
+        padGrad.addColorStop(1, toe.trimmed ? '#F18477' : '#E56D90');
+        ctx.fillStyle = padGrad;
+        ctx.beginPath();
+        ctx.ellipse(0, 2 + sq * 5, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (sq > 0.02) {
+          softOval(0, 1 + sq * 4, rx * 0.9, ry, [150, 43, 73], sq * 0.53);
+          ctx.strokeStyle = rgbStr([255, 220, 210], sq * 0.75);
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.ellipse(0, 1 + sq * 5, rx * 0.75, ry * 0.76, 0, 0.5, 2.4);
+          ctx.stroke();
+        }
+
+        // Warped glossy highlight on digital pad
+        ctx.fillStyle = `rgba(255, 255, 255, ${(0.58 + toe.gleam * 0.32).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.ellipse(-4 - sq * 2.5, -5 + sq * 5, 4.8 + sq * 1.6, Math.max(1.8, 3.0 - sq * 1.1), -0.35, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+      }
+
+      // Large Central Tri-Lobed Metacarpal Palm Pad (1 per paw)
+      ctx.save();
+      const psq = Math.max(0, paw.palmSquish);
+      const pgle = Math.sin(paw.gooPaa * Math.PI) * 0.09;
+      ctx.translate(paw.x, paw.y + 32 + psq * 7);
+      ctx.scale(1 + psq * 0.25 + pgle, 1 - psq * 0.26 + pgle);
+
+      const palmGrad = ctx.createRadialGradient(-8, -12 + psq * 6, 6, 0, 4, 52);
+      palmGrad.addColorStop(0, '#FFC4D5');
+      palmGrad.addColorStop(0.55, '#FF92B0');
+      palmGrad.addColorStop(1, '#E26A8D');
+      ctx.fillStyle = palmGrad;
+
+      // Classic cat tri-lobed metacarpal cushion path
+      ctx.beginPath();
+      ctx.moveTo(0, -34);
+      ctx.bezierCurveTo(22, -34, 30, -12, 42, 4);
+      ctx.bezierCurveTo(50, 16, 42, 34, 25, 33);
+      ctx.quadraticCurveTo(14, 32, 10, 27);
+      ctx.quadraticCurveTo(0, 35, -10, 27);
+      ctx.quadraticCurveTo(-14, 32, -25, 33);
+      ctx.bezierCurveTo(-42, 34, -50, 16, -42, 4);
+      ctx.bezierCurveTo(-30, -12, -22, -34, 0, -34);
+      ctx.closePath();
+      ctx.fill();
+
+      if (psq > 0.02) {
+        softOval(0, 0, 33, 26, [154, 40, 68], psq * 0.58);
+        ctx.strokeStyle = rgbStr([255, 208, 206], psq * 0.8);
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-23, 10);
+        ctx.quadraticCurveTo(0, 28, 23, 10);
+        ctx.stroke();
+      }
+
+      // Glossy specular highlights on palm pad
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
+      ctx.beginPath();
+      ctx.ellipse(-9 - psq * 3, -15 + psq * 4, 10 + psq * 2, Math.max(3, 5.2 - psq * 1.6), -0.25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(17 + psq * 2, 10, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+  }
+
+  function drawGlint(x, y, size) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(size * 0.78, size);
+    ctx.beginPath();
+    ctx.moveTo(0, -1);
+    ctx.quadraticCurveTo(0.15, -0.13, 1, 0);
+    ctx.quadraticCurveTo(0.15, 0.13, 0, 1);
+    ctx.quadraticCurveTo(-0.15, 0.13, -1, 0);
+    ctx.quadraticCurveTo(-0.15, -0.13, 0, -1);
+    ctx.closePath();
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 0.34;
+    ctx.strokeStyle = '#ECA23E';
+    ctx.stroke();
+    ctx.fillStyle = '#FFFEEC';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawRoundedNail(toe) {
+    ctx.save();
+    ctx.translate(toe.padX, toe.padY);
+    ctx.rotate(toe.angle + Math.PI / 2);
+    const shine = 0.5 + 0.5 * Math.sin(state.totalTime * 3 + toe.index * 2.4);
+    const nail = ctx.createLinearGradient(0, -42, 0, -23);
+    nail.addColorStop(0, '#FFFEF3');
+    nail.addColorStop(0.48, '#FFF4ED');
+    nail.addColorStop(1, '#F6BFAD');
+    ctx.fillStyle = nail;
+    ctx.strokeStyle = '#BE7954';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(-13, -27);
+    ctx.bezierCurveTo(-14, -45, 14, -45, 13, -27);
+    ctx.quadraticCurveTo(0, -20, -13, -27);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-8, -31);
+    ctx.quadraticCurveTo(-6, -36, 1, -36);
+    ctx.stroke();
+    ctx.rotate(-toe.angle - Math.PI / 2);
+    drawGlint(13, -12, 7 + shine * 2 + toe.extendAnim * 5);
+    ctx.restore();
+  }
+
+  // Layer 2 sits between the two trimmer jaws.
+  function drawExtendedClawsAndSheaths() {
+    for (const paw of paws) {
+      for (const toe of paw.toes) {
+        const ext = toe.clawScale;
+        if (toe.trimmed) {
+          drawRoundedNail(toe);
+          // Only the uncut root retracts once the crescent is in flight.
+          if (ext <= 0.38) continue;
+        }
+        if (ext <= 0.02) continue;
+        const biting = trimmer.biteToe === toe;
+        ctx.save();
+        ctx.translate(toe.clawBaseX + (biting ? trimmer.shakeX : 0),
+                      toe.clawBaseY + (biting ? trimmer.shakeY : 0));
+        ctx.rotate(toe.clawAngle);
+        ctx.scale(ext * CLAW_SIZE, toe.curveSign * ext * CLAW_SIZE);
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        // The detached end is already in flight as the short root retracts.
+        if (toe.trimmed) {
+          ctx.beginPath();
+          ctx.rect(-8, -17, 25, 38);
+          ctx.globalAlpha = clamp((ext - 0.38) * 1.8, 0, 1);
+          ctx.clip();
+        }
+
+        // Domed outer ridge and a deeply concave cutting edge.
+        const shell = ctx.createLinearGradient(1, -2, 34, 7);
+        shell.addColorStop(0, '#F7B7C3');
+        shell.addColorStop(0.38, '#FFDDD9');
+        shell.addColorStop(0.62, '#FFFAEF');
+        shell.addColorStop(0.82, 'rgba(255, 254, 248, 0.94)');
+        shell.addColorStop(1, '#F7FAFF');
+        ctx.fillStyle = shell;
+        ctx.beginPath();
+        ctx.moveTo(-2, -8);
+        ctx.bezierCurveTo(13, -16, 34, -7, CLAW_END.x, CLAW_END.y);
+        ctx.bezierCurveTo(24, 5, 14, 1, -2, 9);
+        ctx.quadraticCurveTo(-6, 1, -2, -8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.lineWidth = 2.35;
+        ctx.strokeStyle = '#88523F';
+        ctx.stroke();
+
+        // Pink quick under the translucent shell, stopping short of the tip.
+        const quick = ctx.createLinearGradient(1, 1, 19, -2);
+        quick.addColorStop(0, '#F49BAB');
+        quick.addColorStop(1, '#FFD4D4');
+        ctx.fillStyle = quick;
+        ctx.beginPath();
+        ctx.moveTo(0, -5);
+        ctx.bezierCurveTo(6, -8, 17, -6, 20, 0);
+        ctx.quadraticCurveTo(11, -1, 0, 5.5);
+        ctx.closePath();
+        ctx.fill();
+
+        // Cool lamina on the inner curve and a fine highlight along the back.
+        ctx.fillStyle = 'rgba(177, 166, 178, 0.33)';
+        ctx.beginPath();
+        ctx.moveTo(7, 4.5);
+        ctx.quadraticCurveTo(22, -4, 32, 16);
+        ctx.quadraticCurveTo(21, 2, 7, 4.5);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(5, -7.5);
+        ctx.bezierCurveTo(15, -10, 26, -4, 29, 6);
+        ctx.stroke();
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(15, -3);
+        ctx.quadraticCurveTo(24, -2, 30, 11);
+        ctx.stroke();
+        ctx.restore();
+
+        // Parted, rounded fur at either side of the root.
+        ctx.save();
+        ctx.translate(toe.clawBaseX, toe.clawBaseY);
+        ctx.rotate(toe.angle + Math.PI / 2);
+        ctx.globalAlpha = Math.min(1, ext * 3);
+        for (const side of [-1, 1]) {
+          ctx.save();
+          ctx.scale(side, 1);
+          const gap = 5 * ext;
+          ctx.fillStyle = '#FFF9F0';
+          ctx.beginPath();
+          ctx.moveTo(-1, 5.5);
+          ctx.bezierCurveTo(gap, 4, gap, -5, 8 + gap, -7);
+          ctx.quadraticCurveTo(14 + gap, -8, 20, 4);
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = 'rgba(215, 161, 109, 0.7)';
+          ctx.beginPath();
+          ctx.moveTo(2, 4);
+          ctx.bezierCurveTo(6, 1, 6, -5, 8 + gap, -7);
+          ctx.quadraticCurveTo(17, -8, 19, -2);
+          ctx.stroke();
+          ctx.restore();
+        }
+        ctx.restore();
+      }
+    }
+  }
+
+  // Both grips turn with the blade on the opposite side of the pivot.
+  function drawTrimmerGrip(side) {
+    ctx.save();
+    ctx.scale(1, side);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-4, 1);
+    ctx.quadraticCurveTo(-59, 7, -93, 21);
+    ctx.moveTo(-91, 27);
+    ctx.ellipse(-118, 27, 27, 19, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = '#902E21';
+    ctx.lineWidth = 16;
+    ctx.stroke();
+    const enamel = ctx.createLinearGradient(0, 4, 0, 52);
+    enamel.addColorStop(0, '#F33923');
+    enamel.addColorStop(0.38, '#FF5029');
+    enamel.addColorStop(0.75, '#FA3A20');
+    enamel.addColorStop(1, '#DC2418');
+    ctx.strokeStyle = enamel;
+    ctx.lineWidth = 13;
+    ctx.stroke();
+    ctx.strokeStyle = '#FFAD75';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-18, 6 - side * 3);
+    ctx.quadraticCurveTo(-55, 10 - side * 3, -85, 19 - side * 3);
+    ctx.moveTo(-144, 27 - side * 6);
+    ctx.bezierCurveTo(-140, 27 - side * 19, -120, 27 - side * 25, -106, 27 - side * 19);
+    ctx.stroke();
+    ctx.fillStyle = '#FFF4CC';
+    ctx.beginPath();
+    ctx.arc(-135, 27 - side * 16, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Layers 1 & 3 sandwich the claw between the jaws.
+  function drawTrimmerLayer(layer) {
+    ctx.save();
+    ctx.translate(trimmer.bladeX + trimmer.shakeX, trimmer.bladeY + trimmer.shakeY);
+    ctx.rotate(trimmer.angle);
+    ctx.scale(TRIMMER_SCALE, TRIMMER_SCALE);
+
+    // Local coordinates: (0, 0) = Jaw snipping notch, (-24, 0) = Pivot screw, (-168..+22) = ~190px total length
+    const open = trimmer.jawOpen;
+
+    if (layer === 'back') {
+      if (!trimmer.dragging) {
+        softOval(-80 + curLight.shadowStretch * 5, 16, 113, 46, [18, 28, 25], 0.36);
+        softOval(-136, 18, 56, 64, [24, 30, 22], 0.18);
+      }
+
+      // Back handle & back jaw (pivoting around (-24, 0) by -open)
+      ctx.save();
+      ctx.translate(-24, 0);
+      ctx.rotate(-open);
+
+      drawTrimmerGrip(1);
+
+      // Back metallic curved safety jaw (sits BEHIND the translucent claw tip!)
+      const backMetal = ctx.createLinearGradient(0, -14, 46, 12);
+      backMetal.addColorStop(0, '#9DAAB5');
+      backMetal.addColorStop(0.5, '#CFD8E0');
+      backMetal.addColorStop(1, '#84929E');
+      ctx.fillStyle = backMetal;
+      ctx.beginPath();
+      ctx.moveTo(-8, -7);
+      ctx.lineTo(24, -10);
+      ctx.quadraticCurveTo(44, -9, 46, 2);
+      ctx.quadraticCurveTo(38, 7, 27, 4);
+      // Curved crescent notch right around x = +24 (which is world bladeX, bladeY!)
+      ctx.arc(24, 0, 6.5, 0.35, 2.75, true);
+      ctx.lineTo(-8, 6);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#65737F';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      // Front jaw & front handle (sits IN FRONT OF the translucent claw tip!)
+      ctx.save();
+      ctx.translate(-24, 0);
+      ctx.rotate(open);
+
+      // Front metallic curved safety jaw
+      const frontMetal = ctx.createLinearGradient(0, -12, 46, 14);
+      frontMetal.addColorStop(0, '#E2E9EF');
+      frontMetal.addColorStop(0.55, '#FFFFFF');
+      frontMetal.addColorStop(1, '#AEB9C4');
+      ctx.fillStyle = frontMetal;
+      ctx.beginPath();
+      ctx.moveTo(-8, 7);
+      ctx.lineTo(24, 10);
+      ctx.quadraticCurveTo(44, 9, 46, -2);
+      ctx.quadraticCurveTo(38, -7, 27, -4);
+      ctx.arc(24, 0, 6.5, -0.35, -2.75, false);
+      ctx.lineTo(-8, -6);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#73828F';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Lamp metallic rim glint
+      if (curLight.lampGlow > 0.2) {
+        ctx.strokeStyle = `rgba(255, 236, 180, ${(curLight.lampGlow * 0.7).toFixed(3)})`;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(4, 8);
+        ctx.quadraticCurveTo(36, 8, 44, -1);
+        ctx.stroke();
+      }
+
+      drawTrimmerGrip(-1);
+      ctx.restore();
+
+      // Brass/steel pivot screw at (-24, 0)
+      ctx.fillStyle = '#FFD15A';
+      ctx.beginPath();
+      ctx.arc(-24, 0, 7.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#854128';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.strokeStyle = '#FFF6C6';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(-24, 0, 4.5, 3.3, 5);
+      ctx.stroke();
+      ctx.strokeStyle = '#AC5927';
+      ctx.beginPath();
+      ctx.moveTo(-26, 2);
+      ctx.lineTo(-22, -2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  // ---------------- Saucer, Crescent Tips, Fluff Balls, Yarn Balls & Particles ----------------
+  // A soft patch of light or shadow on a foreshortened surface.
+  function softOval(x, y, rx, ry, color, opacity) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(1, ry / rx);
+    const shade = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+    shade.addColorStop(0, rgbStr(color, opacity));
+    shade.addColorStop(0.55, rgbStr(color, opacity * 0.62));
+    shade.addColorStop(1, rgbStr(color, 0));
+    ctx.fillStyle = shade;
+    ctx.fillRect(-rx, -rx, rx * 2, rx * 2);
+    ctx.restore();
+  }
+
+  function drawCrescentPiece(x, y, rot, curveSign, glint) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    // The flat cut face and curved underside remain visible at small sizes.
+    function sliver() {
+      ctx.beginPath();
+      ctx.moveTo(-12, -3.5);
+      ctx.bezierCurveTo(-4, -10, 9, -7, 14, 6);
+      ctx.bezierCurveTo(5, -0.5, -3, 0.5, -10, 5);
+      ctx.quadraticCurveTo(-13, 2, -12, -3.5);
+      ctx.closePath();
+    }
+
+    // Offset in screen space so each chip casts a shadow on the ones below.
+    ctx.save();
+    ctx.translate(1.5, 2.5);
+    ctx.rotate(rot);
+    ctx.scale(1, curveSign);
+    sliver();
+    ctx.fillStyle = 'rgba(33, 44, 57, 0.38)';
+    ctx.fill();
+    ctx.restore();
+
+    ctx.rotate(rot);
+    ctx.scale(1, curveSign);
+    const shell = ctx.createLinearGradient(0, -7, 0, 5);
+    shell.addColorStop(0, '#FFFFFF');
+    shell.addColorStop(0.52, '#FFF8EC');
+    shell.addColorStop(1, '#DFD0C2');
+    sliver();
+    ctx.fillStyle = shell;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(130, 104, 96, 0.73)';
+    ctx.lineWidth = 1.05;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-9, -3.1);
+    ctx.quadraticCurveTo(1, -8, 9, 0);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)';
+    ctx.lineWidth = 1.7;
+    ctx.stroke();
+
+    if (glint > 0.15) {
+      ctx.strokeStyle = rgbStr([255, 246, 189], clamp(glint, 0, 1));
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(-8, -3);
+      ctx.lineTo(4, -3);
+      ctx.moveTo(-2, -9);
+      ctx.lineTo(-2, 3);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawSaucer() {
+    const { x, y, innerR } = SAUCER;
+    const r = SAUCER.r + 16 * state.bowlDepth;
+    const depth = 47 * state.bowlDepth;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.lineCap = 'round';
+
+    function oval(cy, rx, ry, fill) {
+      ctx.beginPath();
+      ctx.ellipse(0, cy, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fillStyle = fill;
+      ctx.fill();
+    }
+    function arc(cy, rx, ry, start, end, color, width) {
+      ctx.beginPath();
+      ctx.ellipse(0, cy, rx, ry, 0, start, end);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.stroke();
+    }
+
+    // Cast shadow, recessed foot, then the flared outside of the bowl.
+    softOval(15 * curLight.shadowStretch, 37 + depth, 126, 69, [21, 32, 34], 0.48);
+    softOval(3, 58 + depth, 89, 40, [19, 28, 30], 0.65);
+    oval(42 + depth, 70, 44, '#A49789');
+    const wall = ctx.createLinearGradient(-105, 0, 110, 42);
+    wall.addColorStop(0, '#D2C7B5');
+    wall.addColorStop(0.21, '#FFF9E9');
+    wall.addColorStop(0.58, '#E5D6C4');
+    wall.addColorStop(0.88, '#AD9E95');
+    wall.addColorStop(1, '#847875');
+    ctx.fillStyle = wall;
+    ctx.beginPath();
+    ctx.moveTo(-r, -10);
+    ctx.bezierCurveTo(-r, 40 + depth, -75, 81 + depth, 0, 81 + depth);
+    ctx.bezierCurveTo(75, 81 + depth, r, 40 + depth, r, -10);
+    ctx.closePath();
+    ctx.fill();
+    arc(-7, r - 1, 73, 0.15, 3.04, 'rgba(121, 100, 95, 0.33)', 4);
+    if (depth > 1) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, depth / 16);
+      arc(-6, r - 2, 79 + depth * 0.58, 0.22, 2.92, '#618E92', 4);
+      arc(-6, r - 2, 85 + depth * 0.58, 0.35, 2.79, '#C79D60', 2);
+      const marks = Math.min(9, Math.floor(state.landed / 10));
+      for (let i = 0; i < marks; i++) {
+        const x = (i - (marks - 1) * 0.5) * 17;
+        drawGlint(x, 67 + depth * 0.28 - x * x * 0.003, 5);
+      }
+      ctx.restore();
+    }
+
+    // Raised ivory lip around a celadon interior.
+    const lip = ctx.createLinearGradient(-26, -81, 18, 62);
+    lip.addColorStop(0, '#FFFDF6');
+    lip.addColorStop(0.39, '#E6D7C2');
+    lip.addColorStop(0.67, '#F7EAD8');
+    lip.addColorStop(1, '#FFFDF6');
+    oval(-10, r, 73, lip);
+    arc(-10, r - 4, 69, 0.04, 6.24, 'rgba(175, 141, 94, 0.50)', 1.6);
+    arc(-10, r - 3, 70, 3.32, 4.7, '#FFFFFF', 3.3);
+    arc(-10, r - 4, 69, 0.65, 2.15, 'rgba(255, 255, 255, 0.88)', 2.6);
+
+    // The rear wall is in shade. The floor is lower than the mouth of
+    // the dish, and the sloped front wall catches the window light.
+    const well = ctx.createLinearGradient(-18, -71, 12, 50);
+    well.addColorStop(0, '#405963');
+    well.addColorStop(0.14, '#577783');
+    well.addColorStop(0.47, '#84A7A9');
+    well.addColorStop(0.79, '#A9C7C2');
+    well.addColorStop(1, '#E1ECE0');
+    oval(-10, r - 14, 60, well);
+    ctx.save();
+    ctx.clip();
+    softOval(-6, -33, 98, 36, [35, 58, 69], 0.47);
+    softOval(12, 8, innerR + 20, 48, [46, 73, 81], 0.73);
+    softOval(10, 5, innerR, 37, [157, 193, 192], 0.7);
+    ctx.restore();
+
+    arc(-10, r - 14, 60, 3.05, 5.92, 'rgba(51, 75, 76, 0.55)', 2.8);
+    arc(-10, r - 13, 61, 0.16, 2.72, '#FFFDF5', 3.4);
+    arc(-9, r - 21, 54, 0.3, 1.18, 'rgba(255, 255, 245, 0.62)', 2.7);
+    arc(-11, r - 23, 52, 3.57, 3.99, 'rgba(255, 255, 255, 0.36)', 2.3);
+
+    if (saucerTips.length) {
+      const size = Math.sqrt(saucerTips.length);
+      softOval(4, 12, Math.min(innerR + 6, 16 + size * 11), 9 + size * 3.7, [29, 48, 57], 0.66);
+    }
+    ctx.restore();
+  }
+
+  function drawSaucerAndAccumulations() {
+    drawSaucer();
+    if (state.ring > 0) {
+      const t = 1 - state.ring;
+      ctx.save();
+      ctx.globalAlpha = state.ring;
+      const rim = SAUCER.r + state.bowlDepth * 16;
+      for (const d of [-1, 1]) {
+        drawGlint(SAUCER.x + d * (rim - 10 + t * 24), SAUCER.y - 45 - t * 30, 9 + 3 * t);
+      }
+      ctx.restore();
+    }
+
+    // Accumulated Crescent Tips in Saucer (up to 50)
+    const lampSparkle = curLight.lampGlow * 0.35;
+    for (let i = 0; i < saucerTips.length; i++) {
+      const st = saucerTips[i];
+      const shimmer = st.glint + (lampSparkle > 0.1 ? lampSparkle * (0.5 + 0.5 * Math.sin(state.totalTime * 3.2 + i * 1.7)) : 0);
+      drawCrescentPiece(st.x, st.y - st.hop, st.rot, st.curveSign, shimmer);
+    }
+
+    // Flying Crescent Tips mid-air
+    for (const ft of flyingTips) {
+      drawCrescentPiece(ft.x, ft.y, ft.rot, ft.curveSign, 0.6);
+    }
+
+    // 2. Pastel Mini Yarn Balls lined up along saucer exterior (diameter ~28px, max 12)
+    for (const yb of yarnBalls) {
+      const by = yb.y - Math.sin(yb.bounce * Math.PI) * 9;
+      ctx.save();
+      ctx.translate(yb.x, by);
+
+      // Contact shadow
+      ctx.fillStyle = 'rgba(20, 28, 25, 0.26)';
+      ctx.beginPath();
+      ctx.ellipse(3, yb.r * 0.82, yb.r * 0.95, yb.r * 0.45, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Cute trailing loose yarn tail
+      ctx.strokeStyle = yb.mainColor;
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(6, 9);
+      ctx.quadraticCurveTo(18, 15, 23, 8);
+      ctx.stroke();
+
+      // Yarn sphere
+      ctx.rotate(yb.rot);
+      const yg = ctx.createRadialGradient(-4, -5, 2, 0, 0, yb.r);
+      yg.addColorStop(0, '#FFFFFF');
+      yg.addColorStop(0.28, yb.mainColor);
+      yg.addColorStop(1, yb.shadeColor);
+      ctx.fillStyle = yg;
+      ctx.beginPath();
+      ctx.arc(0, 0, yb.r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Wrapped yarn strand lines
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(0, 0, yb.r, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.strokeStyle = yb.shadeColor;
+      ctx.lineWidth = 1.6;
+      for (let s = -2; s <= 2; s++) {
+        ctx.beginPath();
+        ctx.arc(s * 3, -4, yb.r * 0.95, 0.2, 2.8);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(4, s * 3.2, yb.r * 0.9, -1.3, 1.3);
+        ctx.stroke();
+      }
+      ctx.restore();
+      ctx.restore();
+    }
+  }
+
+  function drawFluffAndBubbles() {
+    const winding = Math.abs(wool.spin) / (Math.PI * 1.55);
+    ctx.save();
+    if (winding > 0.01) {
+      ctx.translate(HOLLOW.x, HOLLOW.y);
+      ctx.scale(1, 0.64);
+      ctx.rotate(wool.spin);
+      ctx.scale(1 - 0.75 * winding, (1 - 0.45 * winding) / 0.64);
+      ctx.translate(-HOLLOW.x, -HOLLOW.y);
+    }
+    // Ground the collection in the crease, even as a landing makes it bounce.
+    for (const fb of fluffBalls) {
+      const u = (fb.x - HOLLOW.x) / (HOLLOW.rx - 12);
+      const floor = HOLLOW.y + 18 - u * u * 14;
+      const strength = clamp(1 - (floor - fb.y) / 65, 0, 1);
+      softOval(fb.x + 1, floor, fb.r * 1.7, fb.r * 0.62, [16, 37, 40], strength * 0.48);
+    }
+
+    // Settle the loose fibres before four wisps gather into a bigger puff.
+    for (const hw of hollowWisps) {
+      ctx.save();
+      ctx.translate(hw.x, hw.y + Math.sin(state.totalTime * 3 + hw.phase) * 1.5);
+      ctx.rotate(hw.phase);
+      ctx.fillStyle = 'rgba(255, 254, 243, 0.9)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, hw.r * 1.22, hw.r * 0.84, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 250, 240, 0.78)';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(-hw.r * 2, -hw.r);
+      ctx.quadraticCurveTo(-hw.r, hw.r, hw.r * 1.9, 0);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore();
+    // Drifting white wisps from chin to bottom-left hollow
+    for (const w of fluffWisps) {
+      ctx.save();
+      ctx.translate(w.x, w.y);
+      ctx.rotate(w.rot);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.90)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, w.r * 1.3, w.r * 0.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(-w.r * 1.5, 0);
+      ctx.lineTo(w.r * 1.5, 0);
+      ctx.moveTo(0, -w.r * 1.2);
+      ctx.lineTo(0, w.r * 1.2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.save();
+    if (winding > 0.01) {
+      ctx.translate(HOLLOW.x, HOLLOW.y);
+      ctx.scale(1, 0.64);
+      ctx.rotate(wool.spin);
+      ctx.scale(1 - 0.75 * winding, (1 - 0.45 * winding) / 0.64);
+      ctx.translate(-HOLLOW.x, -HOLLOW.y);
+    }
+    // Merged fluff balls retain a few curling hairs around the soft clumps.
+    for (const fb of fluffBalls) {
+      const r = fb.r;
+      ctx.save();
+      ctx.translate(fb.x, fb.y);
+      ctx.scale(1 + fb.squish * 0.35, 1 - fb.squish * 0.25);
+      ctx.fillStyle = 'rgba(36, 46, 48, 0.19)';
+      ctx.beginPath();
+      ctx.ellipse(1.5, 3, r * 1.06, r * 0.98, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      const wool = ctx.createRadialGradient(-r * 0.28, -r * 0.34, 1, 0, 0, r * 1.2);
+      wool.addColorStop(0, '#FFFFFF');
+      wool.addColorStop(0.62, '#FFFBF2');
+      wool.addColorStop(1, '#DBD1C7');
+      ctx.fillStyle = wool;
+      ctx.beginPath();
+      for (let p = 0; p < 7; p++) {
+        const a = p * Math.PI * 2 / 7 + fb.rot;
+        const size = r * (0.55 + 0.08 * Math.cos(fb.seed + p * 2.5));
+        const cx = Math.cos(a) * r * 0.55;
+        const cy = Math.sin(a) * r * 0.55;
+        ctx.moveTo(cx + size, cy);
+        ctx.arc(cx, cy, size, 0, Math.PI * 2);
+      }
+      ctx.moveTo(r * 0.78, 0);
+      ctx.arc(0, 0, r * 0.78, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.rotate(fb.rot);
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(255, 253, 240, 0.82)';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      for (let i = 0; i < 5; i++) {
+        const a = i * Math.PI * 0.4 + 0.28 * Math.sin(fb.seed + i);
+        const dx = r * Math.cos(a), dy = r * Math.sin(a);
+        ctx.moveTo(dx * 0.66, dy * 0.66);
+        ctx.quadraticCurveTo(dx * 1.36 - dy * 0.18, dy * 1.36 + dx * 0.18,
+                             dx * 1.2 + dy * 0.48, dy * 1.2 - dx * 0.48);
+      }
+      ctx.stroke();
+
+      if (curLight.lampGlow > 0.35) {
+        ctx.fillStyle = `rgba(255, 240, 195, ${(curLight.lampGlow * 0.28).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(-fb.r * 0.25, -fb.r * 0.25, fb.r * 0.45, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    ctx.restore();
+    // Dreamy Nose Sleep Bubbles (max 10)
+    for (const b of sleepBubbles) {
+      ctx.save();
+      const bg = ctx.createRadialGradient(b.x - b.r * 0.3, b.y - b.r * 0.3, 1, b.x, b.y, b.r);
+      bg.addColorStop(0, 'rgba(255, 255, 255, 0.55)');
+      bg.addColorStop(0.65, 'rgba(215, 242, 255, 0.16)');
+      bg.addColorStop(1, 'rgba(255, 215, 238, 0.42)');
+      ctx.fillStyle = bg;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.beginPath();
+      ctx.ellipse(b.x - b.r * 0.35, b.y - b.r * 0.35, b.r * 0.24, b.r * 0.14, -0.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawDustAndSparkles() {
+    // 32 constantly floating light dust motes
+    for (const m of dustMotes) {
+      const tw = 0.45 + 0.45 * Math.sin(state.totalTime * m.speed * 1.8 + m.phase);
+      ctx.fillStyle = `rgba(255, 246, 214, ${(tw * 0.62).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Sparkles (snip glint, merge pop, 10-claw bubble burst)
+    for (const sp of sparkles) {
+      const a = clamp(sp.life / sp.maxLife, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.fillStyle = sp.color;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, sp.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Stage ambient atmosphere tint
+    if (curLight.ambientTint[3] > 0.005) {
+      ctx.fillStyle = rgbStr(curLight.ambientTint, curLight.ambientTint[3] * (1 - 0.84 * state.focus));
+      ctx.fillRect(0, 0, W, H);
+    }
+  }
+
+  function drawWool() {
+    if (wool.mode === 'loose' || wool.r < 1) return;
+    const { x, y, r, rot, cuddle } = wool;
+    const carried = wool.mode === 'carry';
+    const offered = carried && woolTarget(x, y) !== null;
+    ctx.save();
+    if (carried) {
+      const pulse = 0.48 + 0.1 * Math.sin(state.totalTime * 6);
+      softOval(CAT_X, 550, 128, 66, [255,184,85], pulse);
+      for (const paw of paws) softOval(paw.x - paw.side * 117, paw.y, 80, 88, [255,210,120], pulse);
+    }
+    if (offered) softOval(x, y, r * 2, r * 2, [255,190,66], 0.8);
+    softOval(x + 5, y + r * (carried ? 1.3 : 0.81), r * 1.45, r * 0.55, [50,34,35], 0.44);
+    ctx.translate(x, y);
+    ctx.scale(r * (1 + 0.18 * cuddle), r * (1 - 0.24 * cuddle));
+    ctx.rotate(rot);
+    const down = ctx.createRadialGradient(-0.25, -0.34, 0.08, 0, 0, 1.12);
+    down.addColorStop(0, '#FFFFFF');
+    down.addColorStop(0.55, '#FFFCED');
+    down.addColorStop(0.88, '#E7D4BC');
+    down.addColorStop(1, '#C69E7F');
+    ctx.fillStyle = down;
+    ctx.beginPath();
+    for (let i = 0; i < 13; i++) {
+      const a = i * Math.PI * 2 / 13, u = Math.cos(a) * 0.76, v = Math.sin(a) * 0.76;
+      const puff = 0.31 + 0.05 * Math.sin(i * 31);
+      ctx.moveTo(u + puff, v);
+      ctx.arc(u,v,puff,0,Math.PI * 2);
+    }
+    ctx.moveTo(0.9, 0);
+    ctx.arc(0,0,0.9,0,Math.PI * 2);
+    ctx.fill();
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 15; i++) {
+      ctx.rotate(2 * Math.PI / 15);
+      ctx.lineWidth = 0.035;
+      ctx.strokeStyle = '#FFFEF7';
+      ctx.beginPath();
+      ctx.moveTo(0.78,-0.21);
+      ctx.quadraticCurveTo(1.24,0.18,1.14,0.39 + Math.sin(i)*0.16);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(201,163,126,.26)';
+      ctx.beginPath();
+      ctx.arc(0.44 + 0.2 * Math.sin(i * 8), 0, 0.19, 0.14, 2.27);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawComfort() {
+    if (!state.comfortCuts || state.deepSleep) return;
+    for (let i = 0; i < state.comfortCuts; i++) {
+      ctx.save();
+      ctx.translate(CAT_X + (i - (state.comfortCuts - 1) / 2) * 33,
+        616 + Math.sin(state.totalTime * 4 + i) * 3);
+      ctx.scale(1 + wool.cuddle * 0.22, 1 + wool.cuddle * 0.22);
+      ctx.beginPath();
+      ctx.moveTo(0, 11);
+      ctx.bezierCurveTo(-28, -6, -7, -20, 0, -8);
+      ctx.bezierCurveTo(7, -20, 28, -6, 0, 11);
+      ctx.closePath();
+      ctx.strokeStyle = '#FFF7DB';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.fillStyle = '#F07683';
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // Short moving stitches indicate the next gesture without covering the playfield.
+  function drawGesture(path, phase, opacity) {
+    const point = path(phase);
+    const end = path(1), near = path(0.95);
+    ctx.save();
+    ctx.globalAlpha = opacity;
+    ctx.lineJoin = ctx.lineCap = 'round';
+    ctx.shadowColor = 'rgba(82,42,29,.6)';
+    ctx.shadowBlur = 3;
+    ctx.shadowOffsetY = 2;
+    ctx.strokeStyle = '#FFF1BD';
+    ctx.lineWidth = 4.5;
+    ctx.setLineDash([3, 12]);
+    ctx.beginPath();
+    for (let n = 0; n <= 45; n++) ctx.lineTo(...path(n / 45));
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#FFCA68';
+    ctx.strokeStyle = '#FFFAE8';
+    ctx.beginPath();
+    ctx.arc(...point, 8.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.translate(...end);
+    ctx.rotate(Math.atan2(end[1] - near[1], end[0] - near[0]));
+    ctx.beginPath();
+    ctx.moveTo(-16, -14);
+    ctx.lineTo(1, 0);
+    ctx.lineTo(-16, 14);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawGestureHints() {
+    if (state.deepSleep || state.rolloverAnim > 0) return;
+    const time = state.totalTime;
+    const phase = (time / 1.65) % 1;
+    const pulse = 0.77 + 0.19 * Math.cos(time * 4);
+    if (needsHide()) {
+      softOval(100, 575, 135, 140, [255,207,94], pulse * 0.68);
+      drawGlint(115, 616, 15 * pulse);
+      drawGlint(81, 628, 9 * pulse);
+      const startX = trimmer.dragging ? 308 : 156;
+      const startY = trimmer.dragging ? 535 : 776;
+      drawGesture(t => [lerp(startX, 80, t) - 38 * Math.sin(t * Math.PI),
+        lerp(startY, 574, t) - 32 * Math.sin(t * Math.PI)], phase, pulse);
+    } else if (state.alertActive) {
+      if (state.alertTimer > 1.5 && !state.isChinRubbing && !state.blinkTimer) {
+        drawGesture(t => [600 + 166 * t, 535 + 27 * Math.sin(t * Math.PI)], phase, pulse);
+      }
+    } else if (throwEdge.covered && pointer.mode !== 'peel') {
+      drawGesture(t => [548 - 222 * t, 746 - 42 * Math.sin(t * 1.9)], phase, pulse);
+    } else if (wool.mode === 'ready' && !pointer.active) {
+      drawGesture(t => [249 + t * 188, 723 - 155 * Math.sin(t * 1.7)], phase, pulse);
+    } else if (pointer.mode === 'wind' || (fluffBalls.length && !pointer.active && state.idleTime > 2.2 && time % 7 < 3.1)) {
+      drawGesture(t => {
+        const a = t * 5.4 - 0.42;
+        return [HOLLOW.x + Math.cos(a) * 83, HOLLOW.y + Math.sin(a) * 46];
+      }, phase, pulse);
+    }
+  }
+
+  function render() {
+    drawRoomAndSofa();
+    drawCatHeadAndBody();
+    drawPawsBaseAndPads();
+    drawCover();
+    if (throwEdge.open <= 0.995) drawBlanket();
+    drawFluffAndBubbles();
+    drawSaucerAndAccumulations();
+
+    // Strict 3-layer jaw sandwich: Back Jaw -> Translucent Claw Tip -> Front Jaw
+    drawTrimmerLayer('back');
+    drawExtendedClawsAndSheaths();
+    drawTrimmerLayer('front');
+    if (trimmer.hidden) drawBlanket();
+    drawWool();
+    drawComfort();
+
+    drawReadingLampLightOverlay();
+    drawDustAndSparkles();
+    drawMidnight();
+    drawGestureHints();
+  }
+
+  // ---------------- Main 60fps Loop ----------------
+  let lastTime = performance.now();
+  function frame(now) {
+    const dt = clamp((now - lastTime) / 1000, 0.001, 0.033);
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
